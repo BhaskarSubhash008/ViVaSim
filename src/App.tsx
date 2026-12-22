@@ -400,7 +400,7 @@ export default function App() {
       <header className="flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-3">
         <div className="flex items-center gap-2">
           <Radio className="h-4 w-4 text-sky-400" />
-          <h1 className="text-sm font-bold tracking-tight text-white">AeroPlan</h1>
+          <h1 className="text-sm font-bold tracking-tight text-white">ViVaSim</h1>
           <span className="hidden text-xs text-slate-400 sm:inline">
             Autonomous Drone Fleet Delivery Simulator
           </span>

@@ -292,7 +292,14 @@ function buildGreedyAssignment(ctx: PlannerContext, constraints: Map<string, Dro
   );
 
   while (remaining.size > 0) {
-    let best: { droneId: string; taskId: string; dist: number; addedEnergy: number; addedDist: number } | null = null;
+    let best: {
+      droneId: string;
+      taskId: string;
+      taskTid: string;
+      dist: number;
+      addedEnergy: number;
+      addedDist: number;
+    } | null = null;
 
     for (const d of ctx.drones) {
       const st = droneState.get(d.id)!;
@@ -319,11 +326,13 @@ function buildGreedyAssignment(ctx: PlannerContext, constraints: Map<string, Dro
         if (
           !best ||
           dist < best.dist ||
-          (dist === best.dist && task.tid.localeCompare(best.taskId) < 0)
+          (dist === best.dist &&
+            task.tid.localeCompare(best.taskTid, undefined, { numeric: true }) < 0)
         ) {
           best = {
             droneId: d.id,
             taskId: task.id,
+            taskTid: task.tid,
             dist,
             addedEnergy: check.addedEnergy!,
             addedDist: check.addedDistance!,
@@ -385,7 +394,7 @@ function evaluateAssignmentFast(
       totalEnergy += c.batteryLimit;
     } else {
       totalEnergy += evalRes.totalEnergy;
-      let finish = evalRes.totalDistance / Math.max(0.5, d.speed);
+      let finish = Math.ceil(evalRes.totalDistance / Math.max(0.5, d.speed));
       for (const t of seq) {
         assignedSet.add(t.id);
         finish += t.serviceTime;
@@ -556,9 +565,13 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
           listB[iB] = tmp;
         } else if (listA.length > 0) {
           const unassigned = getUnassigned(candidate);
-          if (unassigned.length > 0) {
+          if (unassigned.length > 0 && rng() < 0.5) {
             const iA = Math.floor(rng() * listA.length);
             listA[iA] = unassigned[Math.floor(rng() * unassigned.length)];
+          } else {
+            const iA = Math.floor(rng() * listA.length);
+            const [moved] = listA.splice(iA, 1);
+            listB.push(moved);
           }
         }
       }
@@ -623,7 +636,19 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
     T *= SA_ALPHA;
   }
 
-  return buildPlanResult('Optimized (SA)', best, ctx, constraints, refMakespan, [], t0);
+  const optResult = buildPlanResult('Optimized (SA)', best, ctx, constraints, refMakespan, [], t0);
+  const greedyResult = buildPlanResult('Optimized (SA)', greedySeed, ctx, constraints, refMakespan, [], t0);
+  const chosen =
+    optResult.metrics.objectiveScore <= greedyResult.metrics.objectiveScore
+      ? optResult
+      : greedyResult;
+  return {
+    ...chosen,
+    metrics: {
+      ...chosen.metrics,
+      runtimeMs: performance.now() - t0,
+    },
+  };
 }
 
 /**

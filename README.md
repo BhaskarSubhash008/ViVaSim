@@ -1,4 +1,4 @@
-# AeroPlan — Autonomous Drone Fleet Delivery Simulator
+# ViVaSim — Autonomous Drone Fleet Delivery Simulator
 
 A strictly client-side web application built with **React (Vite)**, **TypeScript**, **Tailwind CSS**, **HTML5 Canvas**, and **lucide-react**. It simulates autonomous multi-drone fleet task allocation, terrain- & altitude-aware A\* pathfinding, inter-drone conflict resolution, and side-by-side comparison between a Greedy Baseline planner, a deterministic Simulated Annealing optimizer, and optional Manual assignments.
 
