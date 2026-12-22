@@ -1,0 +1,526 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Radio } from 'lucide-react';
+import {
+  Coord,
+  Drone,
+  GridCell,
+  LiveDroneSnapshot,
+  ObjectiveWeights,
+  PlanResult,
+  Region,
+  Task,
+  TaskStatus,
+} from './types';
+import {
+  DEFAULT_MIN_SAFETY_DISTANCE,
+  DEFAULT_WEIGHTS,
+  NFZ_REGION_ID,
+} from './engine/constants';
+import { PathCache } from './engine/pathfinding';
+import {
+  runGreedyBaseline,
+  runManualPlan,
+  runSimulatedAnnealing,
+} from './engine/deliveryPlanner';
+import {
+  createPresetDrones,
+  createPresetGrid,
+  createPresetRegions,
+  createPresetTasks,
+  PRESET_DEPOT,
+} from './data/presets';
+import { TablesPanel } from './components/TablesPanel';
+import { BrushMode, GridCanvas, RouteOverlayMode } from './components/GridCanvas';
+import { ResultsPanel } from './components/ResultsPanel';
+
+function cloneGrid(g: GridCell[][]): GridCell[][] {
+  return g.map((row) => row.map((cell) => ({ ...cell })));
+}
+
+export default function App() {
+  const [regions, setRegions] = useState<Region[]>(() => createPresetRegions());
+  const [grid, setGrid] = useState<GridCell[][]>(() => {
+    const regs = createPresetRegions();
+    return createPresetGrid(regs);
+  });
+  const [gridVersion, setGridVersion] = useState(1);
+  const [depot, setDepot] = useState<Coord>({ ...PRESET_DEPOT });
+  const [drones, setDrones] = useState<Drone[]>(() => createPresetDrones());
+  const [tasks, setTasks] = useState<Task[]>(() => createPresetTasks());
+
+  const [weights, setWeights] = useState<ObjectiveWeights>({ ...DEFAULT_WEIGHTS });
+  const [minSafetyDistance, setMinSafetyDistance] = useState(DEFAULT_MIN_SAFETY_DISTANCE);
+
+  const [selectedRegionId, setSelectedRegionId] = useState<string>(NFZ_REGION_ID);
+  const [brushMode, setBrushMode] = useState<BrushMode>('PAINT_REGION');
+  const [pickingTaskId, setPickingTaskId] = useState<string | null>(null);
+  const [overlayMode, setOverlayMode] = useState<RouteOverlayMode>('Optimized');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const [baselinePlan, setBaselinePlan] = useState<PlanResult | null>(null);
+  const [optimizedPlan, setOptimizedPlan] = useState<PlanResult | null>(null);
+  const [manualPlan, setManualPlan] = useState<PlanResult | null>(null);
+
+  const [currentTick, setCurrentTick] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2 | 4>(1);
+
+  const cacheRef = useRef<PathCache>(new PathCache());
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const hasManualAssignments = useMemo(
+    () => tasks.some((t) => t.manualDroneId !== null),
+    [tasks]
+  );
+
+  const runPlanners = useCallback(
+    (
+      nextGrid: GridCell[][],
+      nextGridVersion: number,
+      nextDrones: Drone[],
+      nextTasks: Task[],
+      nextDepot: Coord,
+      nextWeights: ObjectiveWeights,
+      nextSafetyDist: number,
+      snapshots?: LiveDroneSnapshot[],
+      lockedCompletedIds?: Set<string>
+    ) => {
+      const activeTasks = lockedCompletedIds
+        ? nextTasks.filter((t) => !lockedCompletedIds.has(t.id))
+        : nextTasks;
+
+      const ctx = {
+        grid: nextGrid,
+        gridVersion: nextGridVersion,
+        cache: cacheRef.current,
+        drones: nextDrones,
+        tasks: activeTasks,
+        depot: nextDepot,
+        weights: nextWeights,
+        minSafetyDistance: nextSafetyDist,
+        snapshots,
+      };
+
+      const { result: baseRes, refMakespan } = runGreedyBaseline(ctx);
+      const optRes = runSimulatedAnnealing(ctx, refMakespan);
+
+      const useManual = activeTasks.some((t) => t.manualDroneId !== null);
+      const manRes = useManual ? runManualPlan(ctx, refMakespan) : null;
+
+      setBaselinePlan(baseRes);
+      setOptimizedPlan(optRes);
+      setManualPlan(manRes);
+
+      if (!useManual && overlayMode === 'Manual') {
+        setOverlayMode('Optimized');
+      }
+      setCurrentTick(0);
+      setIsPlaying(false);
+    },
+    [overlayMode]
+  );
+
+  // Auto-run both planners on mount
+  useEffect(() => {
+    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const activePlan = useMemo(() => {
+    if (overlayMode === 'Baseline') return baselinePlan;
+    if (overlayMode === 'Manual' && manualPlan) return manualPlan;
+    return optimizedPlan;
+  }, [overlayMode, baselinePlan, optimizedPlan, manualPlan]);
+
+  const makespan = activePlan?.metrics.makespan ?? 0;
+
+  // Simulation playback timer loop
+  useEffect(() => {
+    if (!isPlaying) return;
+    if (currentTick >= makespan) {
+      setIsPlaying(false);
+      return;
+    }
+    const intervalMs = Math.max(40, Math.round(280 / playbackSpeed));
+    const timer = window.setTimeout(() => {
+      setCurrentTick((t) => {
+        if (t + 1 >= makespan) {
+          setIsPlaying(false);
+          return makespan;
+        }
+        return t + 1;
+      });
+    }, intervalMs);
+    return () => window.clearTimeout(timer);
+  }, [isPlaying, currentTick, makespan, playbackSpeed]);
+
+  // Compute live task statuses at currentTick
+  const taskStatuses = useMemo(() => {
+    const map = new Map<string, TaskStatus>();
+    for (const t of tasks) map.set(t.id, 'PENDING');
+    if (!activePlan) return map;
+
+    const failedIds = new Set(activePlan.violations.map((v) => v.taskId));
+    for (const uid of activePlan.unassignedTaskIds) {
+      map.set(uid, 'FAILED');
+    }
+    for (const fid of failedIds) {
+      if (fid) map.set(fid, 'FAILED');
+    }
+
+    for (const r of activePlan.routes) {
+      for (const tid of r.taskIds) {
+        map.set(tid, 'ASSIGNED');
+      }
+      // Check completion tick per task (last SERVICING frame)
+      const lastServiceTick = new Map<string, number>();
+      const firstActiveTick = new Map<string, number>();
+      for (const f of r.timeline) {
+        if (!f.taskId) continue;
+        if (!firstActiveTick.has(f.taskId)) firstActiveTick.set(f.taskId, f.tick);
+        if (f.action === 'SERVICING') lastServiceTick.set(f.taskId, f.tick);
+      }
+      for (const tid of r.taskIds) {
+        const doneAt = lastServiceTick.get(tid);
+        const startAt = firstActiveTick.get(tid);
+        if (doneAt !== undefined && currentTick >= doneAt) {
+          map.set(tid, 'COMPLETED');
+        } else if (startAt !== undefined && currentTick >= startAt) {
+          map.set(tid, 'IN_PROGRESS');
+        }
+      }
+    }
+    return map;
+  }, [activePlan, tasks, currentTick]);
+
+  // Canvas cell interaction handler
+  const handleCellAction = useCallback(
+    (x: number, y: number) => {
+      if (brushMode === 'PICK_TASK' && pickingTaskId) {
+        setTasks((prev) =>
+          prev.map((t) => (t.id === pickingTaskId ? { ...t, destX: x, destY: y } : t))
+        );
+        setPickingTaskId(null);
+        setBrushMode('PAINT_REGION');
+        showToast(`Moved task destination to (${x}, ${y})`);
+        return;
+      }
+
+      if (brushMode === 'SET_DEPOT') {
+        setDepot({ x, y });
+        setGrid((prev) => {
+          const next = cloneGrid(prev);
+          next[y][x] = { ...next[y][x], isNoFlyZone: false };
+          return next;
+        });
+        setGridVersion((v) => v + 1);
+        showToast(`Depot moved to (${x}, ${y}) (NFZ cleared on depot cell)`);
+        return;
+      }
+
+      if (brushMode === 'ERASE') {
+        setGrid((prev) => {
+          const cell = prev[y][x];
+          if (!cell.regionId && !cell.isNoFlyZone && cell.altitude === 0) return prev;
+          const next = cloneGrid(prev);
+          next[y][x] = { x, y, regionId: null, altitude: 0, isNoFlyZone: false };
+          setGridVersion((v) => v + 1);
+          return next;
+        });
+        return;
+      }
+
+      if (brushMode === 'PAINT_REGION') {
+        const reg = regions.find((r) => r.id === selectedRegionId);
+        if (!reg) return;
+        if (reg.isNoFlyZone && x === depot.x && y === depot.y) {
+          showToast('Depot cannot be a No-Fly Zone');
+          return;
+        }
+        setGrid((prev) => {
+          const cell = prev[y][x];
+          if (
+            cell.regionId === reg.id &&
+            cell.isNoFlyZone === reg.isNoFlyZone &&
+            cell.altitude === (reg.isNoFlyZone ? 0 : reg.altitude)
+          ) {
+            return prev;
+          }
+          const next = cloneGrid(prev);
+          next[y][x] = {
+            x,
+            y,
+            regionId: reg.id,
+            altitude: reg.isNoFlyZone ? 0 : reg.altitude,
+            isNoFlyZone: reg.isNoFlyZone,
+          };
+          setGridVersion((v) => v + 1);
+          return next;
+        });
+      }
+    },
+    [brushMode, pickingTaskId, regions, selectedRegionId, depot, showToast]
+  );
+
+  // Re-plan from start
+  const handleReplanStart = () => {
+    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+    showToast('Re-planned from start (tick 0)');
+  };
+
+  // Pause & Re-Plan Live
+  const handleReplanLive = () => {
+    if (!activePlan || currentTick <= 0) return;
+    setIsPlaying(false);
+
+    const completedIds = new Set<string>();
+    for (const [tid, st] of taskStatuses.entries()) {
+      if (st === 'COMPLETED') completedIds.add(tid);
+    }
+
+    const snapshots: LiveDroneSnapshot[] = drones.map((d) => {
+      const route = activePlan.routes.find((r) => r.droneId === d.id);
+      const frame = route?.timeline[Math.min(currentTick, Math.max(0, (route?.timeline.length ?? 1) - 1))];
+      // Approximate remaining range by counting MOVE steps up to currentTick
+      let traveled = 0;
+      if (route) {
+        for (let i = 1; i <= Math.min(currentTick, route.timeline.length - 1); i++) {
+          const f = route.timeline[i];
+          if (f.subSteps) traveled += f.subSteps.length;
+          else if (
+            f.action === 'MOVE' &&
+            (f.x !== route.timeline[i - 1].x || f.y !== route.timeline[i - 1].y)
+          ) {
+            traveled += 1;
+          }
+        }
+      }
+      return {
+        droneId: d.id,
+        pos: frame ? { x: frame.x, y: frame.y } : { x: depot.x, y: depot.y },
+        remainingBattery: frame ? Math.max(0, frame.batteryRemaining) : d.battery,
+        remainingRange: Math.max(0, d.maxRange - traveled),
+        completedTaskIds: Array.from(completedIds),
+      };
+    });
+
+    runPlanners(
+      grid,
+      gridVersion,
+      drones,
+      tasks,
+      depot,
+      weights,
+      minSafetyDistance,
+      snapshots,
+      completedIds
+    );
+    showToast(`Live re-plan complete (${completedIds.size} completed task(s) locked)`);
+  };
+
+  const handleResetPreset = () => {
+    const regs = createPresetRegions();
+    const nextGrid = createPresetGrid(regs);
+    const nextDrones = createPresetDrones();
+    const nextTasks = createPresetTasks();
+    const nextDepot = { ...PRESET_DEPOT };
+    const nextVersion = gridVersion + 1;
+
+    setRegions(regs);
+    setGrid(nextGrid);
+    setGridVersion(nextVersion);
+    setDepot(nextDepot);
+    setDrones(nextDrones);
+    setTasks(nextTasks);
+    setWeights({ ...DEFAULT_WEIGHTS });
+    setMinSafetyDistance(DEFAULT_MIN_SAFETY_DISTANCE);
+    setSelectedRegionId(NFZ_REGION_ID);
+    setBrushMode('PAINT_REGION');
+    setPickingTaskId(null);
+    setOverlayMode('Optimized');
+
+    runPlanners(
+      nextGrid,
+      nextVersion,
+      nextDrones,
+      nextTasks,
+      nextDepot,
+      DEFAULT_WEIGHTS,
+      DEFAULT_MIN_SAFETY_DISTANCE
+    );
+    showToast('Reset to default preset');
+  };
+
+  const handleDeleteRegion = (regionId: string) => {
+    setRegions((prev) => prev.filter((r) => r.id !== regionId));
+    setGrid((prev) => {
+      const next = cloneGrid(prev);
+      for (let y = 0; y < next.length; y++) {
+        for (let x = 0; x < next[y].length; x++) {
+          if (next[y][x].regionId === regionId) {
+            next[y][x] = { x, y, regionId: null, altitude: 0, isNoFlyZone: false };
+          }
+        }
+      }
+      return next;
+    });
+    setGridVersion((v) => v + 1);
+    if (selectedRegionId === regionId) setSelectedRegionId(NFZ_REGION_ID);
+  };
+
+  const handleUpdateRegion = (updated: Region) => {
+    setRegions((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    if (!updated.isNoFlyZone) {
+      setGrid((prev) => {
+        const next = cloneGrid(prev);
+        for (let y = 0; y < next.length; y++) {
+          for (let x = 0; x < next[y].length; x++) {
+            if (next[y][x].regionId === updated.id) {
+              next[y][x] = { ...next[y][x], altitude: updated.altitude };
+            }
+          }
+        }
+        return next;
+      });
+      setGridVersion((v) => v + 1);
+    }
+  };
+
+  const canLiveReplan = !isPlaying && currentTick > 0 && activePlan !== null;
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Compact Header */}
+      <header className="flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-3">
+        <div className="flex items-center gap-2">
+          <Radio className="h-4 w-4 text-sky-400" />
+          <h1 className="text-sm font-bold tracking-tight text-white">AeroPlan</h1>
+          <span className="hidden text-xs text-slate-400 sm:inline">
+            Autonomous Drone Fleet Delivery Simulator
+          </span>
+        </div>
+        <div className="flex items-center gap-3 font-mono text-[10px] text-slate-400">
+          <span>
+            Depot: <strong className="text-sky-400">({depot.x},{depot.y})</strong>
+          </span>
+          <span>
+            Grid: <strong className="text-slate-200">50×50</strong> (v{gridVersion})
+          </span>
+          {hasManualAssignments && (
+            <span className="rounded bg-amber-900/60 px-1.5 py-0.5 text-amber-300">
+              Manual Override Active
+            </span>
+          )}
+        </div>
+      </header>
+
+      {/* 3-Column Delivery Workspace */}
+      <div className="grid min-h-0 flex-1 grid-cols-[340px_1fr_320px] overflow-hidden">
+        <TablesPanel
+          drones={drones}
+          tasks={tasks}
+          regions={regions}
+          selectedRegionId={selectedRegionId}
+          pickingTaskId={pickingTaskId}
+          taskStatuses={taskStatuses}
+          onAddDrone={(d) => setDrones((prev) => [...prev, d])}
+          onUpdateDrone={(d) => setDrones((prev) => prev.map((x) => (x.id === d.id ? d : x)))}
+          onDeleteDrone={(id) => {
+            setDrones((prev) => prev.filter((d) => d.id !== id));
+            setTasks((prev) =>
+              prev.map((t) => (t.manualDroneId === id ? { ...t, manualDroneId: null } : t))
+            );
+          }}
+          onDrainDroneBattery={(id) =>
+            setDrones((prev) =>
+              prev.map((d) =>
+                d.id === id ? { ...d, battery: Math.max(0, Math.round(d.battery - d.maxBattery * 0.25)) } : d
+              )
+            )
+          }
+          onAddTask={(t) => setTasks((prev) => [...prev, t])}
+          onUpdateTask={(t) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))}
+          onDeleteTask={(id) => setTasks((prev) => prev.filter((t) => t.id !== id))}
+          onPickTaskDest={(id) => {
+            setPickingTaskId(id);
+            if (id) setBrushMode('PICK_TASK');
+            else setBrushMode('PAINT_REGION');
+          }}
+          onAddRegion={(r) => setRegions((prev) => [...prev, r])}
+          onUpdateRegion={handleUpdateRegion}
+          onDeleteRegion={handleDeleteRegion}
+          onSelectRegion={(id) => {
+            setSelectedRegionId(id);
+            setBrushMode('PAINT_REGION');
+          }}
+        />
+
+        <GridCanvas
+          grid={grid}
+          regions={regions}
+          drones={drones}
+          tasks={tasks}
+          depot={depot}
+          selectedRegionId={selectedRegionId}
+          brushMode={brushMode}
+          pickingTaskId={pickingTaskId}
+          overlayMode={overlayMode}
+          hasManualPlan={Boolean(manualPlan)}
+          optimizedPlan={optimizedPlan}
+          baselinePlan={baselinePlan}
+          manualPlan={manualPlan}
+          activePlan={activePlan}
+          taskStatuses={taskStatuses}
+          currentTick={currentTick}
+          makespan={makespan}
+          isPlaying={isPlaying}
+          playbackSpeed={playbackSpeed}
+          toast={toast}
+          onBrushModeChange={(mode) => {
+            setBrushMode(mode);
+            if (mode !== 'PICK_TASK') setPickingTaskId(null);
+          }}
+          onOverlayModeChange={setOverlayMode}
+          onCellAction={handleCellAction}
+          onPlayPause={() => {
+            if (currentTick >= makespan && makespan > 0) {
+              setCurrentTick(0);
+              setIsPlaying(true);
+            } else {
+              setIsPlaying((p) => !p);
+            }
+          }}
+          onResetPlayback={() => {
+            setIsPlaying(false);
+            setCurrentTick(0);
+          }}
+          onSpeedChange={setPlaybackSpeed}
+          onTickChange={(t) => {
+            setIsPlaying(false);
+            setCurrentTick(t);
+          }}
+        />
+
+        <ResultsPanel
+          baselinePlan={baselinePlan}
+          optimizedPlan={optimizedPlan}
+          manualPlan={manualPlan}
+          weights={weights}
+          minSafetyDistance={minSafetyDistance}
+          canLiveReplan={canLiveReplan}
+          onWeightsChange={setWeights}
+          onMinSafetyDistanceChange={setMinSafetyDistance}
+          onReplanStart={handleReplanStart}
+          onReplanLive={handleReplanLive}
+          onResetPreset={handleResetPreset}
+        />
+      </div>
+    </div>
+  );
+}
