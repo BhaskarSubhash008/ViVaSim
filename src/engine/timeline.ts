@@ -145,8 +145,9 @@ export function buildDroneTimeline(
 }
 
 /**
- * Pads all routes with `IDLE_DEPOT` frames at `(depot.x, depot.y)` and 0 drain
- * up to `maxFinishTick`.
+ * Pads all routes up to `maxFinishTick`.
+ * Only marks frames `IDLE_DEPOT` when the drone is actually at the depot;
+ * otherwise marks them `STRANDED`.
  */
 export function padTimelinesToMakespan(routes: DroneRoutePlan[], depot: Coord): number {
   let maxFinishTick = 0;
@@ -159,12 +160,14 @@ export function padTimelinesToMakespan(routes: DroneRoutePlan[], depot: Coord): 
     const lastBat = last ? last.batteryRemaining : 0;
     const lastX = last ? last.x : depot.x;
     const lastY = last ? last.y : depot.y;
+    const atDepot = lastX === depot.x && lastY === depot.y;
+    const padAction = atDepot ? 'IDLE_DEPOT' : 'STRANDED';
     for (let t = r.timeline.length; t <= maxFinishTick; t++) {
       r.timeline.push({
         tick: t,
         x: lastX,
         y: lastY,
-        action: 'IDLE_DEPOT',
+        action: padAction,
         batteryRemaining: lastBat,
       });
     }

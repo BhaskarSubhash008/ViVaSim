@@ -37,7 +37,7 @@ A strictly client-side web application built with **React (Vite)**, **TypeScript
 | `src/engine/constants.ts` | Grid dimensions, climb/hover energy constants, SA hyperparameters, PRNG seed, and conflict limits. |
 | `src/engine/prng.ts` | Deterministic `mulberry32` PRNG so repeated runs on identical inputs produce identical Optimized results. |
 | `src/engine/pathfinding.ts` | 4-directional terrain- & altitude-aware A\* with binary min-heap priority queue, Manhattan heuristic, tie-breaking, and `gridVersion|peakAltitude` path cache. Supports temporary single-cell blocking for conflict detours. |
-| `src/engine/feasibility.ts` | Enforces all 9 hard feasibility rules in exact order (`TASK_IN_NFZ`, `ALTITUDE_EXCEEDED`, `PAYLOAD_EXCEEDED`, `SENSOR_MISMATCH`, `UNREACHABLE`, `RETURN_PATH_BLOCKED`, `INSUFFICIENT_BATTERY`, `RANGE_EXCEEDED`) and `checkOverAllocation` efficiency warnings. |
+| `src/engine/feasibility.ts` | Enforces all 9 hard feasibility rules in exact order (`TASK_IN_NFZ`, `ALTITUDE_EXCEEDED`, `PAYLOAD_EXCEEDED`, `SENSOR_MISMATCH`, `UNREACHABLE`, `RETURN_PATH_BLOCKED`, `INSUFFICIENT_BATTERY`, `RANGE_EXCEEDED`, plus `BATTERY_CONFLICT_UNRESOLVED` and `FLEET_CAPACITY_EXCEEDED` reported by the planner/conflict resolver) and delta-based `checkOverAllocation` efficiency tips. |
 | `src/engine/timeline.ts` | Converts ordered task sequences into tick-by-tick `TimelineFrame[]` with exact step-accumulator speed handling and intermediate `subSteps` tracking. |
 | `src/engine/conflictResolver.ts` | Detects `CELL_OVERLAP`, `SEPARATION_VIOLATION`, and `HEAD_ON_SWAP`. Resolves via priority/battery/name right-of-way using Delay Hold (`WAIT_CONFLICT`) and Space-Time Detour fallback after 5 consecutive waits. |
 | `src/engine/scoring.ts` | Normalized multi-objective cost function using the Baseline pre-resolution makespan as `refMakespan`. |
@@ -56,7 +56,7 @@ A strictly client-side web application built with **React (Vite)**, **TypeScript
 - **Hover / wait energy per tick:**
   `hoverEnergy = 0.25 * drone.consumptionRate`
 - **Objective score (lower is better):**
-  `wTime * (makespan / refMakespan) + wBattery * (totalBatteryUsed / totalMaxBattery) + wPriority * (missedPriority / totalPriority) * 5 + wSafety * (estimatedConflicts / totalTasks) + 1000 * hardViolationCount`
+  `wTime * (makespan / refMakespan) + wBattery * (totalBatteryUsed / totalMaxBattery) + wPriority * (missedPriority / totalPriority) * 5 + wSafety * (estimatedConflicts / totalTasks) + 0.6 * idleDroneRatio + 0.4 * batteryImbalance + 1000 * hardViolationCount`
 
 ---
 

@@ -4,6 +4,8 @@ import {
   Crosshair,
   Eraser,
   MapPin,
+  Maximize2,
+  Minimize2,
   Paintbrush,
   Pause,
   Play,
@@ -36,6 +38,8 @@ interface GridCanvasProps {
   isPlaying: boolean;
   playbackSpeed: 1 | 2 | 4;
   toast: string | null;
+  isGridFullscreen: boolean;
+  onToggleGridFullscreen: () => void;
   onBrushModeChange: (mode: BrushMode) => void;
   onOverlayModeChange: (mode: RouteOverlayMode) => void;
   onCellAction: (x: number, y: number) => void;
@@ -74,6 +78,8 @@ export function GridCanvas({
   isPlaying,
   playbackSpeed,
   toast,
+  isGridFullscreen,
+  onToggleGridFullscreen,
   onBrushModeChange,
   onOverlayModeChange,
   onCellAction,
@@ -169,7 +175,7 @@ export function GridCanvas({
       }
       ctx.stroke();
 
-      // Layer 3: Route lines
+      // Layer 3: Route lines (drawn from actual timeline + subSteps so detours always match)
       const drawRoutes = (plan: PlanResult | null, dashed: boolean, alpha: number) => {
         if (!plan) return;
         const dMap = new Map(drones.map((d) => [d.id, d]));
@@ -183,13 +189,20 @@ export function GridCanvas({
         }
 
         for (const r of plan.routes) {
-          if (r.pathCells.length < 2) continue;
+          if (r.timeline.length < 2) continue;
           const d = dMap.get(r.droneId);
           ctx.strokeStyle = d?.color ?? '#38bdf8';
           ctx.beginPath();
-          ctx.moveTo((r.pathCells[0].x + 0.5) * cellSize, (r.pathCells[0].y + 0.5) * cellSize);
-          for (let i = 1; i < r.pathCells.length; i++) {
-            ctx.lineTo((r.pathCells[i].x + 0.5) * cellSize, (r.pathCells[i].y + 0.5) * cellSize);
+          ctx.moveTo((r.timeline[0].x + 0.5) * cellSize, (r.timeline[0].y + 0.5) * cellSize);
+          for (let i = 1; i < r.timeline.length; i++) {
+            const f = r.timeline[i];
+            if (f.subSteps && f.subSteps.length > 0) {
+              for (const s of f.subSteps) {
+                ctx.lineTo((s.x + 0.5) * cellSize, (s.y + 0.5) * cellSize);
+              }
+            } else {
+              ctx.lineTo((f.x + 0.5) * cellSize, (f.y + 0.5) * cellSize);
+            }
           }
           ctx.stroke();
         }
@@ -265,46 +278,72 @@ export function GridCanvas({
         }
       }
 
-      // Layer 6: Animated drone markers
+      // Layer 6: Animated drone markers (radial fan-out when multiple share a cell)
       if (activePlan) {
         const dMap = new Map(drones.map((d) => [d.id, d]));
+        const cellGroups = new Map<string, Array<{ r: typeof activePlan.routes[number]; d: Drone; frame: typeof activePlan.routes[number]['timeline'][number] }>>();
         for (const r of activePlan.routes) {
           const d = dMap.get(r.droneId);
           if (!d || r.timeline.length === 0) continue;
           const frame = r.timeline[Math.min(currentTick, r.timeline.length - 1)];
-          const x = (frame.x + 0.5) * cellSize;
-          const y = (frame.y + 0.5) * cellSize;
-          const markerR = Math.max(5.5, cellSize * 0.6);
+          const key = `${frame.x},${frame.y}`;
+          const list = cellGroups.get(key) ?? [];
+          list.push({ r, d, frame });
+          cellGroups.set(key, list);
+        }
 
-          // Conflict / Hover pulse ring
-          if (frame.action === 'WAIT_CONFLICT' || frame.action === 'SERVICING') {
-            ctx.strokeStyle = frame.action === 'WAIT_CONFLICT' ? '#f59e0b' : '#34d399';
+        for (const group of cellGroups.values()) {
+          const count = group.length;
+          group.forEach(({ d, frame }, idx) => {
+            let x = (frame.x + 0.5) * cellSize;
+            let y = (frame.y + 0.5) * cellSize;
+            if (count > 1) {
+              const angle = (idx / count) * Math.PI * 2 - Math.PI / 2;
+              const offset = Math.max(4, cellSize * 0.42);
+              x += Math.cos(angle) * offset;
+              y += Math.sin(angle) * offset;
+            }
+            const markerR = Math.max(5.5, cellSize * 0.6);
+
+            // Conflict / Hover / Stranded pulse ring
+            if (
+              frame.action === 'WAIT_CONFLICT' ||
+              frame.action === 'SERVICING' ||
+              frame.action === 'STRANDED'
+            ) {
+              ctx.strokeStyle =
+                frame.action === 'STRANDED'
+                  ? '#f43f5e'
+                  : frame.action === 'WAIT_CONFLICT'
+                  ? '#f59e0b'
+                  : '#34d399';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.arc(x, y, markerR + 3.5, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+
+            // Drone body
+            ctx.fillStyle = d.color;
+            ctx.beginPath();
+            ctx.arc(x, y, markerR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Battery ring
+            const batPct = Math.max(0, Math.min(1, frame.batteryRemaining / Math.max(1, d.maxBattery)));
+            ctx.strokeStyle = batPct > 0.3 ? '#f8fafc' : '#ef4444';
             ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.arc(x, y, markerR + 3.5, 0, Math.PI * 2);
+            ctx.arc(x, y, markerR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * batPct);
             ctx.stroke();
-          }
 
-          // Drone body
-          ctx.fillStyle = d.color;
-          ctx.beginPath();
-          ctx.arc(x, y, markerR, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Battery ring
-          const batPct = Math.max(0, Math.min(1, frame.batteryRemaining / Math.max(1, d.maxBattery)));
-          ctx.strokeStyle = batPct > 0.3 ? '#f8fafc' : '#ef4444';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(x, y, markerR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * batPct);
-          ctx.stroke();
-
-          // Name tag
-          ctx.fillStyle = '#0f172a';
-          ctx.font = `bold ${Math.max(7, cellSize * 0.55)}px ui-monospace, monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(d.name.slice(0, 1), x, y + 0.5);
+            // Name tag
+            ctx.fillStyle = '#0f172a';
+            ctx.font = `bold ${Math.max(7, cellSize * 0.55)}px ui-monospace, monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(d.name.slice(0, 1), x, y + 0.5);
+          });
         }
       }
 
@@ -343,12 +382,27 @@ export function GridCanvas({
     ? regionMap.get(hoveredCell.regionId)?.name ?? 'Custom'
     : 'Ground';
 
-  const hoveredTask = hovered
-    ? tasks.find((t) => t.destX === hovered.x && t.destY === hovered.y)
-    : undefined;
-  const hoveredViolation = hoveredTask
-    ? activePlan?.violations.find((v) => v.taskId === hoveredTask.id)
-    : undefined;
+  const hoveredTasks = hovered
+    ? tasks.filter((t) => t.destX === hovered.x && t.destY === hovered.y)
+    : [];
+  const hoveredViolations = hoveredTasks
+    .map((t) => ({
+      task: t,
+      violation: activePlan?.violations.find((v) => v.taskId === t.id),
+    }))
+    .filter((entry) => Boolean(entry.violation));
+
+  const failedDroneIds = new Set(
+    (activePlan?.violations ?? [])
+      .filter(
+        (v) =>
+          v.code === 'BATTERY_CONFLICT_UNRESOLVED' ||
+          v.code === 'RETURN_PATH_BLOCKED' ||
+          v.code === 'RANGE_EXCEEDED'
+      )
+      .map((v) => v.droneId)
+      .filter((id): id is string => Boolean(id))
+  );
 
   // Active conflict toast at currentTick
   const tickConflicts = activePlan?.conflicts.filter((c) => c.tick === currentTick) ?? [];
@@ -380,9 +434,15 @@ export function GridCanvas({
             <MapPin className="h-3.5 w-3.5" /> Set Start Depot
           </button>
           <button
+            disabled={!pickingTask}
+            title={
+              pickingTask
+                ? `Click a cell on the grid to place ${pickingTask.tid}`
+                : "Click a task's crosshair icon in the Tasks table first"
+            }
             onClick={() => onBrushModeChange('PICK_TASK')}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              brushMode === 'PICK_TASK'
+            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+              brushMode === 'PICK_TASK' && pickingTask
                 ? 'bg-amber-600 text-white'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
@@ -402,22 +462,47 @@ export function GridCanvas({
           </button>
         </div>
 
-        {/* Hovered cell tooltip */}
-        <div className="max-w-[360px] truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-          {hovered && hoveredCell ? (
-            hoveredViolation ? (
-              <span className="text-rose-300" title={hoveredViolation.message}>
-                ({hovered.x}, {hovered.y}) | {hoveredTask?.tid}: {hoveredViolation.code}
-              </span>
+        {/* Right controls: hover tooltip + fullscreen toggle */}
+        <div className="flex items-center gap-1.5">
+          <div className="max-w-[360px] truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+            {hovered && hoveredCell ? (
+              hoveredViolations.length > 0 ? (
+                <span
+                  className="text-rose-300"
+                  title={hoveredViolations
+                    .map((ev) => `${ev.task.tid}: ${ev.violation?.message ?? ''}`)
+                    .join('\n')}
+                >
+                  ({hovered.x}, {hovered.y}) |{' '}
+                  {hoveredViolations.map((ev) => `${ev.task.tid}:${ev.violation?.code}`).join(', ')}
+                </span>
+              ) : (
+                <span>
+                  ({hovered.x}, {hovered.y}) | {hoveredRegionName} | Alt: {hoveredCell.altitude}m
+                  {hoveredCell.isNoFlyZone ? ' | NFZ' : ''}
+                  {hoveredTasks.length > 0 ? ` | ${hoveredTasks.map((t) => t.tid).join(', ')}` : ''}
+                </span>
+              )
             ) : (
-              <span>
-                ({hovered.x}, {hovered.y}) | {hoveredRegionName} | Alt: {hoveredCell.altitude}m
-                {hoveredCell.isNoFlyZone ? ' | NFZ' : ''}
-              </span>
-            )
-          ) : (
-            <span className="text-slate-500">50×50 Grid — hover to inspect</span>
-          )}
+              <span className="text-slate-500">50×50 Grid — hover to inspect</span>
+            )}
+          </div>
+          <button
+            onClick={onToggleGridFullscreen}
+            title={isGridFullscreen ? 'Exit Fullscreen Grid (Esc)' : 'Fullscreen Grid View'}
+            aria-label={isGridFullscreen ? 'Exit Fullscreen Grid' : 'Fullscreen Grid View'}
+            className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] font-medium transition ${
+              isGridFullscreen
+                ? 'border-sky-500/60 bg-sky-600/30 text-sky-200 hover:bg-sky-600/40'
+                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+            }`}
+          >
+            {isGridFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
         </div>
       </div>
 
@@ -547,12 +632,15 @@ export function GridCanvas({
             } else if (frame.action === 'MOVE') {
               statusLabel = frame.taskId ? 'EN ROUTE' : 'RETURNING';
               statusColor = 'text-sky-400';
+            } else if (frame.action === 'STRANDED') {
+              statusLabel = 'FAILED';
+              statusColor = 'text-rose-400';
             } else {
               statusLabel = 'IDLE';
               statusColor = 'text-slate-400';
             }
           }
-          if (batRemaining < 0) {
+          if (batRemaining < 0 || failedDroneIds.has(d.id)) {
             statusLabel = 'FAILED';
             statusColor = 'text-rose-400';
           }

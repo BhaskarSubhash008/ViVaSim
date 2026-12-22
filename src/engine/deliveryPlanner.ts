@@ -12,12 +12,12 @@ import {
   Violation,
 } from '../types';
 import {
+  HOVER_ENERGY_FACTOR,
   PRNG_SEED,
   SA_ALPHA,
   SA_MAX_ITERATIONS,
   SA_T_INITIAL,
   SA_T_MIN,
-  SA_TIME_BUDGET_MS,
 } from './constants';
 import { resolveConflicts } from './conflictResolver';
 import { checkOverAllocation, checkTaskFeasibility, evaluateDroneRoute } from './feasibility';
@@ -89,13 +89,14 @@ function computePrimaryViolation(
       tid: task.tid,
       droneId: null,
       code: 'TASK_IN_NFZ',
-      message: `${task.tid} unassigned — destination (${task.destX}, ${task.destY}) is inside a No-Fly Zone.`,
+      message: `${task.tid} is inside a No-Fly Zone at (${task.destX}, ${task.destY}). Move it outside the red area.`,
     };
   }
 
-  const reasons: string[] = [];
-  let primaryCode: Violation['code'] = 'INSUFFICIENT_BATTERY';
-  let firstFailedDroneId: string | null = null;
+  const breakdown: string[] = [];
+  const failureCounts = new Map<Violation['code'], number>();
+  let anyIndividuallyFeasible = false;
+  let lastFailDrone: { id: string; code: Violation['code']; msg: string } | null = null;
 
   for (const d of ctx.drones) {
     const c = constraints.get(d.id)!;
@@ -113,26 +114,30 @@ function computePrimaryViolation(
       c.rangeLimit
     );
     if (!res.feasible) {
-      if (!firstFailedDroneId) {
-        firstFailedDroneId = d.id;
-        primaryCode = res.code!;
-      }
+      const code = res.code!;
+      failureCounts.set(code, (failureCounts.get(code) ?? 0) + 1);
       let shortDetail = '';
-      switch (res.code) {
+      let plainMsg = '';
+      switch (code) {
         case 'ALTITUDE_EXCEEDED':
           shortDetail = `${destCell.altitude}m > ${d.peakAltitude}m`;
+          plainMsg = `${task.tid} is at ${destCell.altitude}m, higher than the fleet's limit (${d.peakAltitude}m on ${d.name}).`;
           break;
         case 'PAYLOAD_EXCEEDED':
           shortDetail = `${task.weight}kg > ${d.payload}kg`;
+          plainMsg = `${task.tid} weighs ${task.weight}kg, over ${d.name}'s limit (${d.payload}kg).`;
           break;
         case 'SENSOR_MISMATCH':
           shortDetail = `needs ${task.requiredSensor}`;
+          plainMsg = `${task.tid} needs a ${task.requiredSensor} sensor that available drones lack.`;
           break;
         case 'UNREACHABLE':
           shortDetail = `no path from (${c.startPos.x},${c.startPos.y})`;
+          plainMsg = `Drones can't reach ${task.tid} — terrain or No-Fly Zones block the way.`;
           break;
         case 'RETURN_PATH_BLOCKED':
           shortDetail = `no return to depot`;
+          plainMsg = `${d.name} can't fly back to the depot from ${task.tid}.`;
           break;
         case 'INSUFFICIENT_BATTERY': {
           const legTo = ctx.cache.findPath(
@@ -151,33 +156,84 @@ function computePrimaryViolation(
             d.peakAltitude,
             d.consumptionRate
           );
-          const needed = legTo && legBack ? legTo.energyCost + legBack.energyCost + task.serviceTime * 0.25 * d.consumptionRate : NaN;
+          const needed =
+            legTo && legBack
+              ? legTo.energyCost + legBack.energyCost + task.serviceTime * HOVER_ENERGY_FACTOR * d.consumptionRate
+              : NaN;
           shortDetail = Number.isFinite(needed)
-            ? `need ${needed.toFixed(0)}, have ${c.batteryLimit.toFixed(0)}`
-            : `limit ${c.batteryLimit.toFixed(0)}`;
+            ? `need ${needed.toFixed(1)}, have ${c.batteryLimit.toFixed(1)}`
+            : `have ${c.batteryLimit.toFixed(1)}`;
+          plainMsg = Number.isFinite(needed)
+            ? `${d.name} needs ${needed.toFixed(1)} battery for ${task.tid} + return, but only has ${c.batteryLimit.toFixed(1)}.`
+            : `${d.name} doesn't have enough battery (${c.batteryLimit.toFixed(1)}) for ${task.tid}.`;
           break;
         }
-        case 'RANGE_EXCEEDED':
-          shortDetail = `max range ${c.rangeLimit}`;
+        case 'RANGE_EXCEEDED': {
+          const legTo = ctx.cache.findPath(
+            ctx.grid,
+            ctx.gridVersion,
+            c.startPos,
+            { x: task.destX, y: task.destY },
+            d.peakAltitude,
+            d.consumptionRate
+          );
+          const legBack = ctx.cache.findPath(
+            ctx.grid,
+            ctx.gridVersion,
+            { x: task.destX, y: task.destY },
+            ctx.depot,
+            d.peakAltitude,
+            d.consumptionRate
+          );
+          const neededDist = legTo && legBack ? legTo.distanceCells + legBack.distanceCells : NaN;
+          shortDetail = Number.isFinite(neededDist)
+            ? `need ${neededDist} cells, max ${c.rangeLimit}`
+            : `max range ${c.rangeLimit}`;
+          plainMsg = Number.isFinite(neededDist)
+            ? `${task.tid} + return takes ${neededDist} cells, over ${d.name}'s max range (${c.rangeLimit}).`
+            : `${task.tid} exceeds ${d.name}'s max range (${c.rangeLimit}).`;
           break;
+        }
         default:
-          shortDetail = res.code ?? 'INFEASIBLE';
+          shortDetail = code;
+          plainMsg = res.message ?? `${task.tid} could not be assigned to ${d.name}.`;
       }
-      reasons.push(`${d.name}: ${res.code} (${shortDetail})`);
+      breakdown.push(`${d.name}: ${code} (${shortDetail})`);
+      lastFailDrone = { id: d.id, code, msg: plainMsg };
     } else {
-      reasons.push(`${d.name}: feasible individually but full with other tasks`);
+      anyIndividuallyFeasible = true;
+      breakdown.push(`${d.name}: feasible alone, but full with other tasks`);
+    }
+  }
+
+  if (anyIndividuallyFeasible) {
+    return {
+      taskId: task.id,
+      tid: task.tid,
+      droneId: null,
+      code: 'FLEET_CAPACITY_EXCEEDED',
+      message: `Drones can handle ${task.tid} alone, but none have enough battery/range left after other tasks.`,
+      details: breakdown.join('; '),
+    };
+  }
+
+  // Pick the most common/actionable blocker instead of locking onto drones[0]
+  let topCode: Violation['code'] = lastFailDrone?.code ?? 'INSUFFICIENT_BATTERY';
+  let topCount = -1;
+  for (const [code, count] of failureCounts.entries()) {
+    if (count > topCount) {
+      topCount = count;
+      topCode = code;
     }
   }
 
   return {
     taskId: task.id,
     tid: task.tid,
-    droneId: firstFailedDroneId,
-    code: primaryCode,
-    message:
-      reasons.length > 0
-        ? `${task.tid} unassigned — ${reasons.join('; ')}`
-        : `${task.tid} unassigned — no drones available.`,
+    droneId: lastFailDrone?.id ?? null,
+    code: topCode,
+    message: lastFailDrone?.msg ?? `No available drone can safely complete ${task.tid}.`,
+    details: breakdown.join('; '),
   };
 }
 
@@ -188,7 +244,8 @@ function buildPlanResult(
   constraints: Map<string, DroneConstraint>,
   refMakespan: number,
   extraViolations: Violation[],
-  t0: number
+  t0: number,
+  autoSkippedTaskIds?: string[]
 ): PlanResult {
   const droneMap = new Map(ctx.drones.map((d) => [d.id, d]));
   const taskMap = new Map(ctx.tasks.map((t) => [t.id, t]));
@@ -238,7 +295,8 @@ function buildPlanResult(
           drone,
           task,
           ctx.drones,
-          ctx.depot
+          ctx.depot,
+          constraints
         );
         if (warn) efficiencyWarnings.push(warn);
       }
@@ -276,15 +334,24 @@ function buildPlanResult(
             tid: '-',
             droneId: drone.id,
             code: 'INSUFFICIENT_BATTERY',
-            message: `${drone.name} at (${c.startPos.x},${c.startPos.y}) needs ${back.energyCost.toFixed(1)} energy to return (have ${c.batteryLimit.toFixed(1)}).`,
+            message: `${drone.name} at (${c.startPos.x},${c.startPos.y}) needs ${back.energyCost.toFixed(1)} battery to return, but only has ${c.batteryLimit.toFixed(1)}.`,
+          });
+        } else if (back.distanceCells > c.rangeLimit) {
+          violations.push({
+            taskId: '',
+            tid: '-',
+            droneId: drone.id,
+            code: 'RANGE_EXCEEDED',
+            message: `${drone.name} return to depot takes ${back.distanceCells} cells, over remaining range (${c.rangeLimit}).`,
           });
         }
       }
     }
   }
 
+  const autoSkipSet = new Set(autoSkippedTaskIds ?? []);
   for (const t of ctx.tasks) {
-    if (!assignedSet.has(t.id)) {
+    if (!assignedSet.has(t.id) && !autoSkipSet.has(t.id)) {
       unassignedTaskIds.push(t.id);
       if (!violations.some((v) => v.taskId === t.id)) {
         violations.push(computePrimaryViolation(ctx, t, constraints));
@@ -309,13 +376,14 @@ function buildPlanResult(
   const totalDistance = routes.reduce((acc, r) => acc + r.distanceCells, 0);
   const totalMaxBattery = ctx.drones.reduce((acc, d) => acc + d.maxBattery, 0);
 
-  // Fleet utilization & battery balance metrics
-  const activeDrones = routes.filter((r) => r.taskIds.length > 0).length;
-  const idealActive = Math.min(ctx.drones.length, ctx.tasks.length);
+  // Fleet utilization & battery balance metrics (powered drones only)
+  const poweredRoutes = routes.filter((r) => (constraints.get(r.droneId)?.batteryLimit ?? 0) > 0);
+  const activeDrones = poweredRoutes.filter((r) => r.taskIds.length > 0).length;
+  const idealActive = Math.min(poweredRoutes.length, ctx.tasks.length);
   const idleDroneRatio = idealActive > 0 ? (idealActive - activeDrones) / idealActive : 0;
-  const batPcts = routes.map((r) => {
-    const d = droneMap.get(r.droneId);
-    return r.energyUsed / Math.max(1, d?.maxBattery ?? 1);
+  const batPcts = poweredRoutes.map((r) => {
+    const c = constraints.get(r.droneId);
+    return r.energyUsed / Math.max(1, c?.batteryLimit ?? 1);
   });
   const batteryImbalance = batPcts.length > 0 ? Math.max(...batPcts) - Math.min(...batPcts) : 0;
 
@@ -344,6 +412,7 @@ function buildPlanResult(
     label,
     routes,
     unassignedTaskIds,
+    autoSkippedTaskIds,
     violations,
     efficiencyWarnings,
     conflicts: conflictRes.conflicts,
@@ -470,12 +539,16 @@ function evaluateAssignmentFast(
   const assignedSet = new Set<string>();
   const droneTaskCounts: number[] = [];
   const droneBatteryUsages: number[] = [];
+  const poweredFlags: boolean[] = [];
+  const droneBatteryLimits: number[] = [];
 
   for (const d of ctx.drones) {
     const c = constraints.get(d.id)!;
     const taskIds = assignment.get(d.id) ?? [];
     const seq = taskIds.map((id) => taskMap.get(id)!).filter(Boolean);
     droneTaskCounts.push(seq.length);
+    poweredFlags.push(c.batteryLimit > 0);
+    droneBatteryLimits.push(c.batteryLimit);
 
     const evalRes = evaluateDroneRoute(
       ctx.grid,
@@ -496,10 +569,29 @@ function evaluateAssignmentFast(
     } else {
       totalEnergy += evalRes.totalEnergy;
       droneBatteryUsages.push(evalRes.totalEnergy);
-      let finish = Math.ceil(evalRes.totalDistance / Math.max(0.5, d.speed));
+      // Match per-leg step-accumulator ceiling from timeline.ts
+      let finish = 0;
+      let cur = c.startPos;
       for (const t of seq) {
-        assignedSet.add(t.id);
+        const leg = ctx.cache.findPathRaw(
+          ctx.grid,
+          ctx.gridVersion,
+          cur,
+          { x: t.destX, y: t.destY },
+          d.peakAltitude
+        );
+        if (leg && leg.distanceCells > 0) {
+          finish += Math.ceil(leg.distanceCells / Math.max(0.5, d.speed));
+        }
         finish += t.serviceTime;
+        assignedSet.add(t.id);
+        cur = { x: t.destX, y: t.destY };
+      }
+      if (cur.x !== ctx.depot.x || cur.y !== ctx.depot.y) {
+        const back = ctx.cache.findPathRaw(ctx.grid, ctx.gridVersion, cur, ctx.depot, d.peakAltitude);
+        if (back && back.distanceCells > 0) {
+          finish += Math.ceil(back.distanceCells / Math.max(0.5, d.speed));
+        }
       }
       if (finish > maxFinishTick) maxFinishTick = finish;
     }
@@ -512,10 +604,11 @@ function evaluateAssignmentFast(
     if (!assignedSet.has(t.id)) missedPriority += t.priority;
   }
 
-  const activeDrones = droneTaskCounts.filter((c) => c > 0).length;
-  const idealActive = Math.min(ctx.drones.length, ctx.tasks.length);
+  const poweredIndices = poweredFlags.map((p, i) => (p ? i : -1)).filter((i) => i >= 0);
+  const activeDrones = poweredIndices.filter((i) => droneTaskCounts[i] > 0).length;
+  const idealActive = Math.min(poweredIndices.length, ctx.tasks.length);
   const idleDroneRatio = idealActive > 0 ? (idealActive - activeDrones) / idealActive : 0;
-  const batPcts = droneBatteryUsages.map((used, i) => used / Math.max(1, ctx.drones[i].maxBattery));
+  const batPcts = poweredIndices.map((i) => droneBatteryUsages[i] / Math.max(1, droneBatteryLimits[i]));
   const batteryImbalance = batPcts.length > 0 ? Math.max(...batPcts) - Math.min(...batPcts) : 0;
 
   const effectiveRef = refMakespan > 0 ? refMakespan : Math.max(1, maxFinishTick);
@@ -594,7 +687,6 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
   const constraints = getDroneConstraints(ctx.drones, ctx.depot, ctx.snapshots);
   const droneIds = ctx.drones.map((d) => d.id);
   const allTaskIds = ctx.tasks.map((t) => t.id);
-  const taskMap = new Map(ctx.tasks.map((t) => [t.id, t]));
 
   // Seed initialState by comparing priority-insertion vs greedy baseline
   const prioSeed = buildPrioritySeedAssignment(ctx, constraints, refMakespan);
@@ -612,7 +704,6 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
   let T = SA_T_INITIAL;
 
   for (let iter = 0; iter < SA_MAX_ITERATIONS && T > SA_T_MIN; iter++) {
-    if (performance.now() - t0 >= SA_TIME_BUDGET_MS) break;
     if (droneIds.length === 0 || allTaskIds.length === 0) break;
 
     const candidate = cloneAssignment(current);
@@ -683,6 +774,16 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
             const [moved] = listA.splice(iA, 1);
             listB.push(moved);
           }
+        } else if (listB.length > 0) {
+          const unassigned = getUnassigned(candidate);
+          if (unassigned.length > 0 && rng() < 0.5) {
+            const iB = Math.floor(rng() * listB.length);
+            listB[iB] = unassigned[Math.floor(rng() * unassigned.length)];
+          } else {
+            const iB = Math.floor(rng() * listB.length);
+            const [moved] = listB.splice(iB, 1);
+            listA.push(moved);
+          }
         }
       }
     } else if (r < 0.9) {
@@ -697,12 +798,10 @@ export function runSimulatedAnnealing(ctx: PlannerContext, refMakespan: number):
         route[j] = tmp;
       }
     } else {
-      // INSERT_UNASSIGNED
-      const unassigned = getUnassigned(candidate).sort(
-        (a, b) => (taskMap.get(b)?.priority ?? 0) - (taskMap.get(a)?.priority ?? 0)
-      );
+      // INSERT_UNASSIGNED — pick randomly across all unassigned tasks so infeasible high-priority tasks don't block others
+      const unassigned = getUnassigned(candidate);
       if (unassigned.length > 0) {
-        const taskId = unassigned[0];
+        const taskId = unassigned[Math.floor(rng() * unassigned.length)];
         let bestSlotCost = Infinity;
         let bestD: string | null = null;
         let bestPos = 0;
@@ -770,6 +869,7 @@ export function runManualPlan(ctx: PlannerContext, refMakespan: number): PlanRes
   const assignment: Assignment = new Map(ctx.drones.map((d) => [d.id, []]));
   const droneMap = new Map(ctx.drones.map((d) => [d.id, d]));
   const extraViolations: Violation[] = [];
+  const autoSkippedTaskIds: string[] = [];
 
   const droneState = new Map(
     ctx.drones.map((d) => {
@@ -786,9 +886,15 @@ export function runManualPlan(ctx: PlannerContext, refMakespan: number): PlanRes
   );
 
   for (const task of ctx.tasks) {
-    if (!task.manualDroneId) continue;
+    if (!task.manualDroneId) {
+      autoSkippedTaskIds.push(task.id);
+      continue;
+    }
     const drone = droneMap.get(task.manualDroneId);
-    if (!drone) continue;
+    if (!drone) {
+      autoSkippedTaskIds.push(task.id);
+      continue;
+    }
 
     const c = constraints.get(drone.id)!;
     const st = droneState.get(drone.id)!;
@@ -823,7 +929,16 @@ export function runManualPlan(ctx: PlannerContext, refMakespan: number): PlanRes
     }
   }
 
-  return buildPlanResult('Manual', assignment, ctx, constraints, refMakespan, extraViolations, t0);
+  return buildPlanResult(
+    'Manual',
+    assignment,
+    ctx,
+    constraints,
+    refMakespan,
+    extraViolations,
+    t0,
+    autoSkippedTaskIds
+  );
 }
 
 // Re-export type guard helper for UI convenience

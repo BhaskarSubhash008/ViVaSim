@@ -71,8 +71,8 @@ When evaluating appending task `t` to a drone's route, 9 checks execute in exact
 8. `INSUFFICIENT_BATTERY` — Accumulated + leg + service + return energy exceeds available battery.
 9. `RANGE_EXCEEDED` — Accumulated + leg + return distance exceeds remaining range.
 
-**Over-Allocation Efficiency Check (`checkOverAllocation`):**
-Computes `capabilityScore(d) = payload + peakAltitude / 50 + sensors.length * 2 + consumptionRate * 3`. If another feasible drone `other` has `capabilityScore(other) < capabilityScore(drone) - 2` and strictly lower single-task energy from depot, an `EfficiencyWarning` is emitted.
+**Delta-Based Efficiency Check (`checkOverAllocation`):**
+Evaluates each drone's **actual** remaining battery, remaining range, and `startPos` (including live snapshots). Compares real energy cost and per-leg ceiling flight ticks (`ceil(legTo / speed) + ceil(legBack / speed)`). Emits an `EfficiencyWarning` only when another feasible drone saves `>= 15%` energy **or** `>= 2` ticks, and explicitly surfaces negative trade-offs (e.g., extra ticks or extra battery).
 
 ---
 
@@ -86,6 +86,8 @@ score =
   wBattery  * (totalBatteryUsed / max(1, totalMaxBattery)) +
   wPriority * (missedPriority / max(1, totalPriority)) * 5 +
   wSafety   * (estimatedConflicts / max(1, totalTasks)) +
+  0.6       * idleDroneRatio +
+  0.4       * batteryImbalance +
   1000      * hardViolationCount
 ```
 
@@ -100,7 +102,7 @@ score =
 
 ### B. Optimized — Deterministic Simulated Annealing (SA)
 - **PRNG:** `mulberry32(42)` (`src/engine/prng.ts`) ensures 100% reproducible outputs for identical inputs.
-- **Hyperparameters:** `T_initial = 1.5`, `alpha = 0.99`, `T_min = 0.005`, `maxIterations = 600`, `timeBudget = 250ms`.
+- **Hyperparameters:** `T_initial = 1.5`, `alpha = 0.99`, `T_min = 0.005`, `maxIterations = 600` (fixed iteration cap without wall-clock cutoff for reproducible deterministic runs with `mulberry32(42)`).
 - **Seeding:** Evaluates both a priority-descending best-insertion seed and the Greedy Baseline seed; starts from the lower-cost state.
 - **Mutation Operators:**
   - `REORDER_2OPT` (`[0.00, 0.25)`) — reverses a random sub-segment of a drone's route.

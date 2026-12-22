@@ -172,6 +172,11 @@ function computeAStar(
     return null;
   }
 
+  const startCell = grid[start.y][start.x];
+  if (startCell.isNoFlyZone || startCell.altitude > peakAltitude) {
+    return null;
+  }
+
   const goalCell = grid[goal.y][goal.x];
   if (goalCell.isNoFlyZone || goalCell.altitude > peakAltitude) {
     return null;

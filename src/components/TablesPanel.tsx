@@ -49,6 +49,18 @@ const STATUS_BADGE: Record<TaskStatus, string> = {
   FAILED: 'bg-rose-900/70 text-rose-300 border border-rose-700/50',
 };
 
+function nextTaskTid(tasks: Task[]): string {
+  let maxNum = 0;
+  for (const t of tasks) {
+    const match = t.tid.match(/(\d+)$/);
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `T${maxNum + 1}`;
+}
+
 export function TablesPanel({
   drones,
   tasks,
@@ -101,8 +113,9 @@ export function TablesPanel({
   });
   const [droneError, setDroneError] = useState('');
 
-  // Add Task state
+  // Add/Edit Task state
   const [showAddTask, setShowAddTask] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [taskForm, setTaskForm] = useState<{
     tid: string;
     priority: 1 | 2 | 3 | 4 | 5;
@@ -171,8 +184,14 @@ export function TablesPanel({
       setDroneError(`Drone "${trimmed}" already exists.`);
       return;
     }
-    if (droneForm.payload <= 0 || droneForm.maxBattery <= 0 || droneForm.consumptionRate <= 0 || droneForm.maxRange <= 0) {
-      setDroneError('Payload, battery, drain rate, and range must be > 0.');
+    if (
+      droneForm.payload <= 0 ||
+      droneForm.maxBattery <= 0 ||
+      droneForm.consumptionRate <= 0 ||
+      droneForm.maxRange <= 0 ||
+      droneForm.peakAltitude < 0
+    ) {
+      setDroneError('Payload, battery, drain rate, and range must be > 0; peak altitude must be >= 0.');
       return;
     }
 
@@ -197,47 +216,86 @@ export function TablesPanel({
     setDroneError('');
   };
 
+  const openEditTask = (t: Task) => {
+    setEditingTaskId(t.id);
+    setShowAddTask(false);
+    setTaskError('');
+    setTaskForm({
+      tid: t.tid,
+      priority: t.priority,
+      destX: t.destX,
+      destY: t.destY,
+      weight: t.weight,
+      requiredSensor: t.requiredSensor,
+      serviceTime: t.serviceTime,
+    });
+  };
+
   const handleSaveTask = () => {
     const trimmed = taskForm.tid.trim();
     if (!trimmed) {
       setTaskError('Task ID (TID) is required.');
       return;
     }
-    if (tasks.some((t) => t.tid.toLowerCase() === trimmed.toLowerCase())) {
+    if (tasks.some((t) => t.tid.toLowerCase() === trimmed.toLowerCase() && t.id !== editingTaskId)) {
       setTaskError(`Task "${trimmed}" already exists.`);
       return;
     }
     if (
+      !Number.isFinite(taskForm.destX) ||
+      !Number.isFinite(taskForm.destY) ||
       taskForm.destX < 0 ||
       taskForm.destX >= GRID_WIDTH ||
       taskForm.destY < 0 ||
       taskForm.destY >= GRID_HEIGHT
     ) {
-      setTaskError(`Coordinates must be within 0..${GRID_WIDTH - 1}.`);
+      setTaskError(`Coordinates must be integers within 0..${GRID_WIDTH - 1}.`);
       return;
     }
-    onAddTask({
-      id: `task-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      tid: trimmed,
-      priority: taskForm.priority,
-      destX: Math.round(taskForm.destX),
-      destY: Math.round(taskForm.destY),
-      weight: Math.max(0, taskForm.weight),
-      requiredSensor: taskForm.requiredSensor,
-      serviceTime: Math.max(1, Math.round(taskForm.serviceTime)),
-      manualDroneId: null,
-    });
-    setTaskForm({
-      tid: `T${tasks.length + 2}`,
-      priority: 3,
-      destX: 10,
-      destY: 10,
-      weight: 1,
-      requiredSensor: 'None',
-      serviceTime: 2,
-    });
+    const cleanWeight = Number.isFinite(taskForm.weight) ? Math.max(0, taskForm.weight) : 0;
+    const cleanService = Number.isFinite(taskForm.serviceTime)
+      ? Math.max(1, Math.round(taskForm.serviceTime))
+      : 1;
+
+    if (editingTaskId) {
+      const existing = tasks.find((t) => t.id === editingTaskId);
+      onUpdateTask({
+        id: editingTaskId,
+        tid: trimmed,
+        priority: taskForm.priority,
+        destX: Math.round(taskForm.destX),
+        destY: Math.round(taskForm.destY),
+        weight: cleanWeight,
+        requiredSensor: taskForm.requiredSensor,
+        serviceTime: cleanService,
+        manualDroneId: existing?.manualDroneId ?? null,
+      });
+      setEditingTaskId(null);
+    } else {
+      const newTask: Task = {
+        id: `task-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        tid: trimmed,
+        priority: taskForm.priority,
+        destX: Math.round(taskForm.destX),
+        destY: Math.round(taskForm.destY),
+        weight: cleanWeight,
+        requiredSensor: taskForm.requiredSensor,
+        serviceTime: cleanService,
+        manualDroneId: null,
+      };
+      onAddTask(newTask);
+      setTaskForm({
+        tid: nextTaskTid([...tasks, newTask]),
+        priority: 3,
+        destX: 10,
+        destY: 10,
+        weight: 1,
+        requiredSensor: 'None',
+        serviceTime: 2,
+      });
+      setShowAddTask(false);
+    }
     setTaskError('');
-    setShowAddTask(false);
   };
 
   const handleSaveRegion = () => {
@@ -534,8 +592,9 @@ export function TablesPanel({
           </button>
           <button
             onClick={() => {
+              setEditingTaskId(null);
               setTaskError('');
-              setTaskForm((f) => ({ ...f, tid: `T${tasks.length + 1}` }));
+              setTaskForm((f) => ({ ...f, tid: nextTaskTid(tasks) }));
               setShowAddTask((v) => !v);
             }}
             className="flex items-center gap-1 rounded bg-emerald-600/20 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-600/30"
@@ -546,13 +605,16 @@ export function TablesPanel({
 
         {openTasks && (
           <div className="p-2">
-            {showAddTask && (
+            {(showAddTask || editingTaskId) && (
               <div className="mb-2 space-y-1.5 rounded border border-emerald-800/60 bg-slate-900 p-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-emerald-300">New Task</span>
+                  <span className="text-[11px] font-semibold text-emerald-300">
+                    {editingTaskId ? 'Edit Task' : 'New Task'}
+                  </span>
                   <button
                     onClick={() => {
                       setShowAddTask(false);
+                      setEditingTaskId(null);
                       setTaskError('');
                     }}
                     className="text-slate-400 hover:text-white"
@@ -652,7 +714,7 @@ export function TablesPanel({
                   onClick={handleSaveTask}
                   className="flex w-full items-center justify-center gap-1 rounded bg-emerald-600 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
                 >
-                  <Check className="h-3 w-3" /> Add Task
+                  <Check className="h-3 w-3" /> {editingTaskId ? 'Save Changes' : 'Add Task'}
                 </button>
               </div>
             )}
@@ -665,6 +727,7 @@ export function TablesPanel({
                     <th className="py-1 pr-1">P</th>
                     <th className="py-1 pr-1">Dest (x,y)</th>
                     <th className="py-1 pr-1">kg</th>
+                    <th className="py-1 pr-1" title="Service / hover ticks at destination">Svc(t)</th>
                     <th className="py-1 pr-1">Sensor</th>
                     <th className="py-1 pr-1">Assign</th>
                     <th className="py-1 pr-1">Status</th>
@@ -702,26 +765,32 @@ export function TablesPanel({
                               type="number"
                               min={0}
                               max={GRID_WIDTH - 1}
+                              step={1}
                               value={t.destX}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (!Number.isFinite(val)) return;
                                 onUpdateTask({
                                   ...t,
-                                  destX: Math.max(0, Math.min(GRID_WIDTH - 1, Number(e.target.value))),
-                                })
-                              }
+                                  destX: Math.max(0, Math.min(GRID_WIDTH - 1, Math.round(val))),
+                                });
+                              }}
                               className="w-8 rounded border border-slate-700 bg-slate-900 px-0.5 py-0.5 text-center font-mono text-[10px]"
                             />
                             <input
                               type="number"
                               min={0}
                               max={GRID_HEIGHT - 1}
+                              step={1}
                               value={t.destY}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (!Number.isFinite(val)) return;
                                 onUpdateTask({
                                   ...t,
-                                  destY: Math.max(0, Math.min(GRID_HEIGHT - 1, Number(e.target.value))),
-                                })
-                              }
+                                  destY: Math.max(0, Math.min(GRID_HEIGHT - 1, Math.round(val))),
+                                });
+                              }}
                               className="w-8 rounded border border-slate-700 bg-slate-900 px-0.5 py-0.5 text-center font-mono text-[10px]"
                             />
                             <button
@@ -738,6 +807,24 @@ export function TablesPanel({
                           </div>
                         </td>
                         <td className="py-1.5 pr-1 font-mono">{t.weight}</td>
+                        <td className="py-1.5 pr-1">
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            title="Service / hover ticks at destination"
+                            value={t.serviceTime}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (!Number.isFinite(val)) return;
+                              onUpdateTask({
+                                ...t,
+                                serviceTime: Math.max(1, Math.round(val)),
+                              });
+                            }}
+                            className="w-9 rounded border border-slate-700 bg-slate-900 px-0.5 py-0.5 text-center font-mono text-[10px]"
+                          />
+                        </td>
                         <td className="py-1.5 pr-1">
                           <select
                             value={t.requiredSensor}
@@ -776,14 +863,23 @@ export function TablesPanel({
                             {status === 'IN_PROGRESS' ? 'ACTIVE' : status === 'COMPLETED' ? 'DONE' : status}
                           </span>
                         </td>
-                        <td className="py-1.5 text-right">
-                          <button
-                            title="Delete task"
-                            onClick={() => onDeleteTask(t.id)}
-                            className="rounded p-0.5 text-slate-400 hover:bg-rose-900/40 hover:text-rose-400"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                        <td className="whitespace-nowrap py-1.5 text-right">
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              title="Edit task"
+                              onClick={() => openEditTask(t)}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                            </button>
+                            <button
+                              title="Delete task"
+                              onClick={() => onDeleteTask(t.id)}
+                              className="rounded p-0.5 text-slate-400 hover:bg-rose-900/40 hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -918,9 +1014,11 @@ export function TablesPanel({
                             min="0"
                             step="10"
                             value={r.altitude}
-                            onChange={(e) =>
-                              onUpdateRegion({ ...r, altitude: Math.max(0, Number(e.target.value)) })
-                            }
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              if (!Number.isFinite(val)) return;
+                              onUpdateRegion({ ...r, altitude: Math.max(0, Math.round(val)) });
+                            }}
                             className="w-12 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-[10px]"
                           />
                         )}

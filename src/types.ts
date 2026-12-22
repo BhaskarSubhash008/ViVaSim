@@ -59,14 +59,16 @@ export type ViolationCode =
   | 'RETURN_PATH_BLOCKED'
   | 'INSUFFICIENT_BATTERY'
   | 'RANGE_EXCEEDED'
-  | 'BATTERY_CONFLICT_UNRESOLVED';
+  | 'BATTERY_CONFLICT_UNRESOLVED'
+  | 'FLEET_CAPACITY_EXCEEDED';
 
 export interface Violation {
   taskId: string;
   tid: string;
   droneId: string | null;
   code: ViolationCode;
-  message: string;
+  message: string; // concise plain-English 1-line summary
+  details?: string; // optional per-drone breakdown
 }
 
 export interface EfficiencyWarning {
@@ -74,14 +76,14 @@ export interface EfficiencyWarning {
   tid: string;
   assignedDroneName: string;
   betterDroneName: string;
-  reason: string; // e.g. over-allocated heavy/high-altitude/multi-sensor drone
+  reason: string; // explicit energy & tick deltas including trade-offs
 }
 
 export interface TimelineFrame {
   tick: number;
   x: number;
   y: number;
-  action: 'MOVE' | 'SERVICING' | 'WAIT_CONFLICT' | 'IDLE_DEPOT';
+  action: 'MOVE' | 'SERVICING' | 'WAIT_CONFLICT' | 'IDLE_DEPOT' | 'STRANDED';
   taskId?: string;
   batteryRemaining: number;
   subSteps?: Coord[]; // intermediate cells traversed during this tick when speed > 1
@@ -137,6 +139,7 @@ export interface PlanResult {
   label: 'Baseline (Greedy)' | 'Optimized (SA)' | 'Manual';
   routes: DroneRoutePlan[];
   unassignedTaskIds: string[];
+  autoSkippedTaskIds?: string[]; // untouched Auto tasks in Manual mode (not hard violations)
   violations: Violation[];
   efficiencyWarnings: EfficiencyWarning[];
   conflicts: ConflictEntry[];
