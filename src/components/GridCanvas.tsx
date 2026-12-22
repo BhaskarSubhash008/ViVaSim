@@ -343,6 +343,13 @@ export function GridCanvas({
     ? regionMap.get(hoveredCell.regionId)?.name ?? 'Custom'
     : 'Ground';
 
+  const hoveredTask = hovered
+    ? tasks.find((t) => t.destX === hovered.x && t.destY === hovered.y)
+    : undefined;
+  const hoveredViolation = hoveredTask
+    ? activePlan?.violations.find((v) => v.taskId === hoveredTask.id)
+    : undefined;
+
   // Active conflict toast at currentTick
   const tickConflicts = activePlan?.conflicts.filter((c) => c.tick === currentTick) ?? [];
 
@@ -396,12 +403,18 @@ export function GridCanvas({
         </div>
 
         {/* Hovered cell tooltip */}
-        <div className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+        <div className="max-w-[360px] truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
           {hovered && hoveredCell ? (
-            <span>
-              ({hovered.x}, {hovered.y}) | {hoveredRegionName} | Alt: {hoveredCell.altitude}m
-              {hoveredCell.isNoFlyZone ? ' | NFZ' : ''}
-            </span>
+            hoveredViolation ? (
+              <span className="text-rose-300" title={hoveredViolation.message}>
+                ({hovered.x}, {hovered.y}) | {hoveredTask?.tid}: {hoveredViolation.code}
+              </span>
+            ) : (
+              <span>
+                ({hovered.x}, {hovered.y}) | {hoveredRegionName} | Alt: {hoveredCell.altitude}m
+                {hoveredCell.isNoFlyZone ? ' | NFZ' : ''}
+              </span>
+            )
           ) : (
             <span className="text-slate-500">50×50 Grid — hover to inspect</span>
           )}

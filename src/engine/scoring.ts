@@ -12,6 +12,8 @@ export interface ScoreInputs {
   totalTasks: number;
   hardViolationCount: number;
   weights: ObjectiveWeights;
+  idleDroneRatio?: number; // 0..1 (fraction of usable drones left idle)
+  batteryImbalance?: number; // 0..1 (max - min battery usage fraction)
 }
 
 /**
@@ -29,6 +31,8 @@ export function computeObjectiveScore(input: ScoreInputs): number {
     totalTasks,
     hardViolationCount,
     weights,
+    idleDroneRatio = 0,
+    batteryImbalance = 0,
   } = input;
 
   return (
@@ -36,6 +40,8 @@ export function computeObjectiveScore(input: ScoreInputs): number {
     weights.wBattery * (totalBatteryUsed / Math.max(1, totalMaxBattery)) +
     weights.wPriority * (missedPriority / Math.max(1, totalPriority)) * 5 +
     weights.wSafety * (estimatedConflicts / Math.max(1, totalTasks)) +
+    0.6 * idleDroneRatio +
+    0.4 * batteryImbalance +
     VIOLATION_PENALTY_M * hardViolationCount
   );
 }

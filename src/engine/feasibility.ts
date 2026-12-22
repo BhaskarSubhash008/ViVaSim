@@ -264,11 +264,10 @@ export function capabilityScore(d: Drone): number {
 }
 
 /**
- * Over-Allocation Efficiency Warning:
- * For any assigned (drone, task) pair, checks if another available drone `other`
- * satisfies ALL feasibility checks for that same single task from `depot`,
- * has capabilityScore(other) < capabilityScore(drone) - 2,
- * and singleTaskEnergy(other) < singleTaskEnergy(drone).
+ * Concrete Delta-Based Efficiency Warning:
+ * Compares actual single-task energy cost and flight ticks (distanceCells / speed)
+ * across all feasible drones from `depot`. Emits a warning only when another
+ * feasible drone saves >= 15% energy OR >= 2 ticks.
  */
 export function checkOverAllocation(
   grid: GridCell[][],
@@ -298,14 +297,20 @@ export function checkOverAllocation(
     assignedCheck.legTo!.energyCost +
     assignedCheck.serviceEnergy! +
     assignedCheck.legBack!.energyCost;
-  const assignedCap = capabilityScore(assignedDrone);
+  const assignedDist =
+    assignedCheck.legTo!.distanceCells + assignedCheck.legBack!.distanceCells;
+  const assignedTicks = assignedDist / Math.max(0.5, assignedDrone.speed);
 
-  let bestOther: { drone: Drone; energy: number; cap: number } | null = null;
+  let bestOther: {
+    drone: Drone;
+    energyDelta: number;
+    energyPct: number;
+    tickDelta: number;
+    score: number;
+  } | null = null;
 
   for (const other of allDrones) {
     if (other.id === assignedDrone.id) continue;
-    const otherCap = capabilityScore(other);
-    if (otherCap >= assignedCap - 2) continue;
 
     const otherCheck = checkTaskFeasibility(
       grid,
@@ -323,27 +328,46 @@ export function checkOverAllocation(
     if (!otherCheck.feasible) continue;
 
     const otherEnergy =
-      otherCheck.legTo!.energyCost + otherCheck.serviceEnergy! + otherCheck.legBack!.energyCost;
-    if (otherEnergy < assignedEnergy) {
-      if (!bestOther || otherEnergy < bestOther.energy) {
-        bestOther = { drone: other, energy: otherEnergy, cap: otherCap };
-      }
+      otherCheck.legTo!.energyCost +
+      otherCheck.serviceEnergy! +
+      otherCheck.legBack!.energyCost;
+    const otherDist =
+      otherCheck.legTo!.distanceCells + otherCheck.legBack!.distanceCells;
+    const otherTicks = otherDist / Math.max(0.5, other.speed);
+
+    const energyDelta = assignedEnergy - otherEnergy;
+    const energyPct = assignedEnergy > 0 ? (energyDelta / assignedEnergy) * 100 : 0;
+    const tickDelta = assignedTicks - otherTicks;
+
+    const savesEnergy = energyPct >= 15;
+    const savesTime = tickDelta >= 2;
+    if (!savesEnergy && !savesTime) continue;
+
+    const score = (savesEnergy ? energyPct / 100 : 0) + (savesTime ? tickDelta / Math.max(1, assignedTicks) : 0);
+    if (!bestOther || score > bestOther.score) {
+      bestOther = { drone: other, energyDelta, energyPct, tickDelta, score };
     }
   }
 
   if (!bestOther) return null;
 
-  const reasons: string[] = [];
-  if (assignedDrone.payload > bestOther.drone.payload) reasons.push('heavier payload');
-  if (assignedDrone.peakAltitude > bestOther.drone.peakAltitude) reasons.push('higher altitude');
-  if (assignedDrone.sensors.length > bestOther.drone.sensors.length) reasons.push('extra sensors');
-  const reasonDetail = reasons.length > 0 ? reasons.join(', ') : 'higher capability';
+  const parts: string[] = [];
+  if (bestOther.energyDelta > 0.05) {
+    parts.push(`${bestOther.energyDelta.toFixed(1)} energy (-${bestOther.energyPct.toFixed(0)}%)`);
+  }
+  if (bestOther.tickDelta >= 1) {
+    parts.push(`${Math.round(bestOther.tickDelta)} ticks`);
+  } else if (bestOther.tickDelta > 0) {
+    parts.push(`${bestOther.tickDelta.toFixed(1)} ticks`);
+  }
+
+  const savingsText = parts.length > 0 ? parts.join(' and ') : 'measurable cost';
 
   return {
     taskId: task.id,
     tid: task.tid,
     assignedDroneName: assignedDrone.name,
     betterDroneName: bestOther.drone.name,
-    reason: `Over-allocated (${reasonDetail}). ${bestOther.drone.name} uses ${bestOther.energy.toFixed(1)} energy vs ${assignedEnergy.toFixed(1)}.`,
+    reason: `${bestOther.drone.name} saves ${savingsText} vs ${assignedDrone.name} on ${task.tid}.`,
   };
 }

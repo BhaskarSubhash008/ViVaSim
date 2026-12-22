@@ -67,6 +67,7 @@ export default function App() {
 
   const cacheRef = useRef<PathCache>(new PathCache());
   const toastTimerRef = useRef<number | null>(null);
+  const isFirstRender = useRef(true);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -131,6 +132,19 @@ export default function App() {
     runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Debounced auto-replan on any state change (skips initial mount)
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+    }, 150);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance]);
 
   const activePlan = useMemo(() => {
     if (overlayMode === 'Baseline') return baselinePlan;
@@ -225,14 +239,14 @@ export default function App() {
       }
 
       if (brushMode === 'ERASE') {
+        const cell = grid[y][x];
+        if (!cell.regionId && !cell.isNoFlyZone && cell.altitude === 0) return;
         setGrid((prev) => {
-          const cell = prev[y][x];
-          if (!cell.regionId && !cell.isNoFlyZone && cell.altitude === 0) return prev;
           const next = cloneGrid(prev);
           next[y][x] = { x, y, regionId: null, altitude: 0, isNoFlyZone: false };
-          setGridVersion((v) => v + 1);
           return next;
         });
+        setGridVersion((v) => v + 1);
         return;
       }
 
@@ -243,29 +257,30 @@ export default function App() {
           showToast('Depot cannot be a No-Fly Zone');
           return;
         }
+        const targetAlt = reg.isNoFlyZone ? 0 : reg.altitude;
+        const cell = grid[y][x];
+        if (
+          cell.regionId === reg.id &&
+          cell.isNoFlyZone === reg.isNoFlyZone &&
+          cell.altitude === targetAlt
+        ) {
+          return;
+        }
         setGrid((prev) => {
-          const cell = prev[y][x];
-          if (
-            cell.regionId === reg.id &&
-            cell.isNoFlyZone === reg.isNoFlyZone &&
-            cell.altitude === (reg.isNoFlyZone ? 0 : reg.altitude)
-          ) {
-            return prev;
-          }
           const next = cloneGrid(prev);
           next[y][x] = {
             x,
             y,
             regionId: reg.id,
-            altitude: reg.isNoFlyZone ? 0 : reg.altitude,
+            altitude: targetAlt,
             isNoFlyZone: reg.isNoFlyZone,
           };
-          setGridVersion((v) => v + 1);
           return next;
         });
+        setGridVersion((v) => v + 1);
       }
     },
-    [brushMode, pickingTaskId, regions, selectedRegionId, depot, showToast]
+    [brushMode, pickingTaskId, grid, regions, selectedRegionId, depot, showToast]
   );
 
   // Re-plan from start
