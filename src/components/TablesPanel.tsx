@@ -20,6 +20,8 @@ import { GRID_HEIGHT, GRID_WIDTH } from '../engine/constants';
 const ALL_SENSORS: SensorType[] = ['RGB', 'Thermal', 'LiDAR'];
 const DRONE_COLORS = ['#38bdf8', '#34d399', '#a78bfa', '#fbbf24', '#fb7185', '#2dd4bf', '#f97316'];
 
+export type LeftDrawerTab = 'drones' | 'tasks' | 'regions';
+
 interface TablesPanelProps {
   drones: Drone[];
   tasks: Task[];
@@ -27,6 +29,9 @@ interface TablesPanelProps {
   selectedRegionId: string;
   pickingTaskId: string | null;
   taskStatuses: Map<string, TaskStatus>;
+  activeTab?: LeftDrawerTab;
+  onTabChange?: (tab: LeftDrawerTab) => void;
+  onClose?: () => void;
   onAddDrone: (drone: Drone) => void;
   onUpdateDrone: (drone: Drone) => void;
   onDeleteDrone: (droneId: string) => void;
@@ -68,6 +73,9 @@ export function TablesPanel({
   selectedRegionId,
   pickingTaskId,
   taskStatuses,
+  activeTab,
+  onTabChange,
+  onClose,
   onAddDrone,
   onUpdateDrone,
   onDeleteDrone,
@@ -322,10 +330,60 @@ export function TablesPanel({
     setShowAddRegion(false);
   };
 
+  const isTabbed = activeTab !== undefined && onTabChange !== undefined;
+
   return (
-    <aside className="flex h-full flex-col gap-2 overflow-y-auto border-r border-slate-800 bg-slate-900/70 p-2.5 text-xs">
+    <aside className="flex h-full w-full flex-col overflow-hidden bg-slate-950/80 text-xs backdrop-blur-md">
+      {isTabbed && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+          <div className="grid flex-1 grid-cols-3 gap-1 rounded-lg bg-slate-900/90 p-1">
+            <button
+              onClick={() => onTabChange('drones')}
+              className={`rounded-md py-1 text-[11px] font-medium transition ${
+                activeTab === 'drones'
+                  ? 'bg-teal-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Fleet ({drones.length})
+            </button>
+            <button
+              onClick={() => onTabChange('tasks')}
+              className={`rounded-md py-1 text-[11px] font-medium transition ${
+                activeTab === 'tasks'
+                  ? 'bg-teal-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Tasks ({tasks.length})
+            </button>
+            <button
+              onClick={() => onTabChange('regions')}
+              className={`rounded-md py-1 text-[11px] font-medium transition ${
+                activeTab === 'regions'
+                  ? 'bg-teal-500 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Layers ({regions.length})
+            </button>
+          </div>
+          {onClose && (
+            <button
+              onClick={onClose}
+              title="Close drawer (Esc)"
+              className="rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3">
       {/* Table 1: Drones */}
-      <section className="rounded-lg border border-slate-800 bg-slate-950/70">
+      {(!isTabbed || activeTab === 'drones') && (
+      <section className="rounded-xl border border-white/10 bg-slate-900/60">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-2.5 py-1.5">
           <button
             onClick={() => setOpenDrones((v) => !v)}
@@ -578,9 +636,11 @@ export function TablesPanel({
           </div>
         )}
       </section>
+      )}
 
       {/* Table 2: Tasks */}
-      <section className="rounded-lg border border-slate-800 bg-slate-950/70">
+      {(!isTabbed || activeTab === 'tasks') && (
+      <section className="rounded-xl border border-white/10 bg-slate-900/60">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-2.5 py-1.5">
           <button
             onClick={() => setOpenTasks((v) => !v)}
@@ -890,9 +950,11 @@ export function TablesPanel({
           </div>
         )}
       </section>
+      )}
 
       {/* Table 3: Regions */}
-      <section className="rounded-lg border border-slate-800 bg-slate-950/70">
+      {(!isTabbed || activeTab === 'regions') && (
+      <section className="rounded-xl border border-white/10 bg-slate-900/60">
         <div className="flex items-center justify-between border-b border-slate-800/80 px-2.5 py-1.5">
           <button
             onClick={() => setOpenRegions((v) => !v)}
@@ -1051,6 +1113,8 @@ export function TablesPanel({
           </div>
         )}
       </section>
+      )}
+      </div>
     </aside>
   );
 }

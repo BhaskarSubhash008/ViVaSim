@@ -1,5 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Map as MapIcon, Radio } from 'lucide-react';
+import {
+  BarChart3,
+  Compass,
+  Eraser,
+  Layers,
+  Loader2,
+  MapPin,
+  MousePointer2,
+  Package,
+  Pause,
+  Plane,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  ShieldBan,
+} from 'lucide-react';
 import {
   Coord,
   Drone,
@@ -14,9 +31,15 @@ import {
 import {
   DEFAULT_MIN_SAFETY_DISTANCE,
   DEFAULT_WEIGHTS,
+  GRID_WIDTH,
   NFZ_REGION_ID,
 } from './engine/constants';
 import { PathCache } from './engine/pathfinding';
+import {
+  runGreedyBaseline,
+  runManualPlan,
+  runSimulatedAnnealing,
+} from './engine/deliveryPlanner';
 import {
   fetchTerrainGrid,
   geocodeLocation,
@@ -24,19 +47,14 @@ import {
   searchLocations,
 } from './engine/elevation';
 import {
-  runGreedyBaseline,
-  runManualPlan,
-  runSimulatedAnnealing,
-} from './engine/deliveryPlanner';
-import {
   createPresetDrones,
   createPresetGrid,
   createPresetRegions,
   createPresetTasks,
   PRESET_DEPOT,
 } from './data/presets';
-import { TablesPanel } from './components/TablesPanel';
-import { BrushMode, GridCanvas, RouteOverlayMode } from './components/GridCanvas';
+import { LeftDrawerTab, TablesPanel } from './components/TablesPanel';
+import { BrushMode, FocusedEntity, GridCanvas, RouteOverlayMode } from './components/GridCanvas';
 import { ResultsPanel } from './components/ResultsPanel';
 
 function cloneGrid(g: GridCell[][]): GridCell[][] {
@@ -61,6 +79,8 @@ export default function App() {
   // Real-world Terrain Loader + Photon autocomplete state
   const [terrainQuery, setTerrainQuery] = useState('');
   const [terrainRangeKm, setTerrainRangeKm] = useState<1 | 2 | 5>(2);
+  const [loadedLocationLabel, setLoadedLocationLabel] = useState('Default Terrain');
+  const [loadedCoords, setLoadedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [isLoadingTerrain, setIsLoadingTerrain] = useState(false);
   const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -68,9 +88,15 @@ export default function App() {
   const terrainBoxRef = useRef<HTMLDivElement | null>(null);
   const suppressSearchRef = useRef(false);
 
+  // Map-first drawers (ALL closed by default)
+  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
+  const [leftDrawerTab, setLeftDrawerTab] = useState<LeftDrawerTab>('drones');
+  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+
   const [selectedRegionId, setSelectedRegionId] = useState<string>(NFZ_REGION_ID);
-  const [brushMode, setBrushMode] = useState<BrushMode>('PAINT_REGION');
+  const [brushMode, setBrushMode] = useState<BrushMode>('SELECT');
   const [pickingTaskId, setPickingTaskId] = useState<string | null>(null);
+  const [focusedEntity, setFocusedEntity] = useState<FocusedEntity>(null);
   const [overlayMode, setOverlayMode] = useState<RouteOverlayMode>('Optimized');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -81,8 +107,6 @@ export default function App() {
   const [currentTick, setCurrentTick] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2 | 4>(1);
-  
-  const [isGridFullscreen, setIsGridFullscreen] = useState(false);
   const [lockedCompletedIds, setLockedCompletedIds] = useState<Set<string>>(() => new Set());
   const [cumulativeTraveled, setCumulativeTraveled] = useState<Map<string, number>>(() => new Map());
   const [pendingLiveEdit, setPendingLiveEdit] = useState(false);
@@ -99,11 +123,6 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const hasManualAssignments = useMemo(
-    () => tasks.some((t) => t.manualDroneId !== null),
-    [tasks]
-  );
-
   const runPlanners = useCallback(
     (
       nextGrid: GridCell[][],
@@ -115,11 +134,9 @@ export default function App() {
       nextSafetyDist: number,
       nextMinAlt: number = minDroneAltitude,
       snapshots?: LiveDroneSnapshot[],
-      lockedCompletedIds?: Set<string>
+      lockedIds?: Set<string>
     ) => {
-      const activeTasks = lockedCompletedIds
-        ? nextTasks.filter((t) => !lockedCompletedIds.has(t.id))
-        : nextTasks;
+      const activeTasks = lockedIds ? nextTasks.filter((t) => !lockedIds.has(t.id)) : nextTasks;
 
       const ctx = {
         grid: nextGrid,
@@ -159,8 +176,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced auto-replan on any state change when at tick 0 (skips initial mount).
-  // When paused mid-flight (currentTick > 0), preserve currentTick and prompt for Live Re-Plan.
+  // Debounced auto-replan on state changes at tick 0 (preserves currentTick when paused mid-flight)
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
@@ -186,6 +202,61 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude]);
 
+  // Global Esc handler: close drawers, autocomplete dropdown, and clear focus
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLeftDrawerOpen(false);
+        setRightDrawerOpen(false);
+        setShowSuggestions(false);
+        setFocusedEntity(null);
+        setPickingTaskId(null);
+        if (brushMode !== 'SELECT') setBrushMode('SELECT');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [brushMode]);
+
+  // Debounced Photon autocomplete search
+  useEffect(() => {
+    if (suppressSearchRef.current) {
+      suppressSearchRef.current = false;
+      return;
+    }
+    const q = terrainQuery.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      setHighlightedIdx(-1);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const results = await searchLocations(q, controller.signal);
+      if (!controller.signal.aborted) {
+        setSuggestions(results);
+        setShowSuggestions(results.length > 0);
+        setHighlightedIdx(-1);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [terrainQuery]);
+
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (terrainBoxRef.current && !terrainBoxRef.current.contains(e.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
   const activePlan = useMemo(() => {
     if (overlayMode === 'Baseline') return baselinePlan;
     if (overlayMode === 'Manual' && manualPlan) return manualPlan;
@@ -194,17 +265,7 @@ export default function App() {
 
   const makespan = activePlan?.metrics.makespan ?? 0;
 
-  // Escape key exits grid fullscreen view
-  useEffect(() => {
-    if (!isGridFullscreen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsGridFullscreen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isGridFullscreen]);
-
-  // Simulation playback timer loop
+  // Playback loop
   useEffect(() => {
     if (!isPlaying) return;
     if (currentTick >= makespan) {
@@ -251,7 +312,6 @@ export default function App() {
       const droneHitFailure = failedConflictDroneIds.has(r.droneId);
       const isStrandedRoute = r.timeline.some((f) => f.action === 'STRANDED');
 
-      // Check completion tick per task (last SERVICING frame)
       const lastServiceTick = new Map<string, number>();
       const firstActiveTick = new Map<string, number>();
       for (const f of r.timeline) {
@@ -265,7 +325,6 @@ export default function App() {
           map.set(tid, 'COMPLETED');
           continue;
         }
-        // Preserve FAILED status for tasks on a drone that ran out of battery / got stranded
         if (failedIds.has(tid) || (droneHitFailure && lastServiceTick.get(tid) === undefined)) {
           map.set(tid, 'FAILED');
           continue;
@@ -288,7 +347,60 @@ export default function App() {
     return map;
   }, [activePlan, tasks, currentTick, lockedCompletedIds]);
 
-  // Canvas cell interaction handler
+  const loadTerrainForCoords = async (lat: number, lng: number, displayName: string) => {
+    setIsLoadingTerrain(true);
+    try {
+      const terrain = await fetchTerrainGrid(lat, lng, terrainRangeKm);
+      setRegions(terrain.regions);
+      setGrid(terrain.grid);
+      setSelectedRegionId(NFZ_REGION_ID);
+      setGridVersion((v) => v + 1);
+      setLockedCompletedIds(new Set());
+      setCumulativeTraveled(new Map());
+      setPendingLiveEdit(false);
+      setCurrentTick(0);
+      setIsPlaying(false);
+      const shortName = displayName.split(',')[0];
+      setLoadedLocationLabel(shortName);
+      setLoadedCoords({ lat, lng });
+      const span = terrain.maxElev - terrain.minElev;
+      showToast(
+        `Loaded ${shortName} (${terrainRangeKm} km, ${span}m relief via ${terrain.providerUsed})`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
+    } finally {
+      setIsLoadingTerrain(false);
+    }
+  };
+
+  const handleSelectSuggestion = (s: LocationSuggestion) => {
+    suppressSearchRef.current = true;
+    setTerrainQuery(s.label);
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setHighlightedIdx(-1);
+    void loadTerrainForCoords(s.lat, s.lng, s.label);
+  };
+
+  const handleLoadTerrain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (showSuggestions && highlightedIdx >= 0 && suggestions[highlightedIdx]) {
+      handleSelectSuggestion(suggestions[highlightedIdx]);
+      return;
+    }
+    if (!terrainQuery.trim() || isLoadingTerrain) return;
+    setShowSuggestions(false);
+    setIsLoadingTerrain(true);
+    try {
+      const geo = await geocodeLocation(terrainQuery);
+      await loadTerrainForCoords(geo.lat, geo.lng, geo.displayName);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
+      setIsLoadingTerrain(false);
+    }
+  };
+
   const handleCellAction = useCallback(
     (x: number, y: number) => {
       if (brushMode === 'PICK_TASK' && pickingTaskId) {
@@ -296,7 +408,7 @@ export default function App() {
           prev.map((t) => (t.id === pickingTaskId ? { ...t, destX: x, destY: y } : t))
         );
         setPickingTaskId(null);
-        setBrushMode('PAINT_REGION');
+        setBrushMode('SELECT');
         showToast(`Moved task destination to (${x}, ${y})`);
         return;
       }
@@ -312,7 +424,8 @@ export default function App() {
           return next;
         });
         setGridVersion((v) => v + 1);
-        showToast(`Depot moved to (${x}, ${y}) (NFZ cleared on depot cell)`);
+        setBrushMode('SELECT');
+        showToast(`Depot moved to (${x}, ${y})`);
         return;
       }
 
@@ -361,16 +474,14 @@ export default function App() {
     [brushMode, pickingTaskId, grid, regions, selectedRegionId, depot, showToast]
   );
 
-  // Re-plan from start
   const handleReplanStart = () => {
     setLockedCompletedIds(new Set());
     setCumulativeTraveled(new Map());
     setPendingLiveEdit(false);
     runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude);
-    showToast('Re-planned from start (tick 0)');
+    showToast('Re-planned from start');
   };
 
-  // Pause & Re-Plan Live
   const handleReplanLive = () => {
     if (!activePlan || currentTick <= 0) return;
     setIsPlaying(false);
@@ -401,7 +512,6 @@ export default function App() {
       const totalTraveled = (cumulativeTraveled.get(d.id) ?? 0) + legTraveled;
       nextTraveled.set(d.id, totalTraveled);
 
-      // Reconcile timeline remaining battery with any manual drain applied while paused
       const timelineBat = frame ? Math.max(0, frame.batteryRemaining) : d.battery;
       const effectiveBat = Math.min(timelineBat, Math.max(0, d.battery));
 
@@ -429,7 +539,7 @@ export default function App() {
       snapshots,
       completedIds
     );
-    showToast(`Live re-plan complete (${completedIds.size} completed task(s) locked)`);
+    showToast(`Live re-plan complete (${completedIds.size} done locked)`);
   };
 
   const handleResetPreset = () => {
@@ -450,12 +560,16 @@ export default function App() {
     setMinSafetyDistance(DEFAULT_MIN_SAFETY_DISTANCE);
     setMinDroneAltitude(0);
     setSelectedRegionId(NFZ_REGION_ID);
-    setBrushMode('PAINT_REGION');
+    setBrushMode('SELECT');
     setPickingTaskId(null);
+    setFocusedEntity(null);
     setOverlayMode('Optimized');
     setLockedCompletedIds(new Set());
     setCumulativeTraveled(new Map());
     setPendingLiveEdit(false);
+    setLoadedLocationLabel('Default Terrain');
+    setLoadedCoords(null);
+    setTerrainQuery('');
 
     runPlanners(
       nextGrid,
@@ -468,97 +582,6 @@ export default function App() {
       0
     );
     showToast('Reset to default preset');
-  };
-
-  // Debounced Photon autocomplete search
-  useEffect(() => {
-    if (suppressSearchRef.current) {
-      suppressSearchRef.current = false;
-      return;
-    }
-    const q = terrainQuery.trim();
-    if (q.length < 2) {
-      setSuggestions([]);
-      setShowSuggestions(false);
-      setHighlightedIdx(-1);
-      return;
-    }
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      const results = await searchLocations(q, controller.signal);
-      if (!controller.signal.aborted) {
-        setSuggestions(results);
-        setShowSuggestions(results.length > 0);
-        setHighlightedIdx(-1);
-      }
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [terrainQuery]);
-
-  // Close autocomplete dropdown on outside click
-  useEffect(() => {
-    const onPointerDown = (e: MouseEvent) => {
-      if (terrainBoxRef.current && !terrainBoxRef.current.contains(e.target as Node)) {
-        setShowSuggestions(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, []);
-
-  const loadTerrainForCoords = async (lat: number, lng: number, displayName: string) => {
-    setIsLoadingTerrain(true);
-    try {
-      const terrain = await fetchTerrainGrid(lat, lng, terrainRangeKm);
-      setRegions(terrain.regions);
-      setGrid(terrain.grid);
-      setSelectedRegionId(NFZ_REGION_ID);
-      setGridVersion((v) => v + 1);
-      setLockedCompletedIds(new Set());
-      setCumulativeTraveled(new Map());
-      setPendingLiveEdit(false);
-      setCurrentTick(0);
-      setIsPlaying(false);
-      const span = terrain.maxElev - terrain.minElev;
-      const shortName = displayName.split(',')[0];
-      showToast(
-        `Loaded terrain: ${shortName} (${terrainRangeKm}km, ${span}m relief via ${terrain.providerUsed})`
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
-    } finally {
-      setIsLoadingTerrain(false);
-    }
-  };
-
-  const handleSelectSuggestion = (s: LocationSuggestion) => {
-    suppressSearchRef.current = true;
-    setTerrainQuery(s.label);
-    setSuggestions([]);
-    setShowSuggestions(false);
-    setHighlightedIdx(-1);
-    void loadTerrainForCoords(s.lat, s.lng, s.label);
-  };
-
-  const handleLoadTerrain = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (showSuggestions && highlightedIdx >= 0 && suggestions[highlightedIdx]) {
-      handleSelectSuggestion(suggestions[highlightedIdx]);
-      return;
-    }
-    if (!terrainQuery.trim() || isLoadingTerrain) return;
-    setShowSuggestions(false);
-    setIsLoadingTerrain(true);
-    try {
-      const geo = await geocodeLocation(terrainQuery);
-      await loadTerrainForCoords(geo.lat, geo.lng, geo.displayName);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
-      setIsLoadingTerrain(false);
-    }
   };
 
   const handleDeleteRegion = (regionId: string) => {
@@ -596,237 +619,459 @@ export default function App() {
     }
   };
 
+  const openLeftDrawer = (tab: LeftDrawerTab) => {
+    if (leftDrawerOpen && leftDrawerTab === tab) {
+      setLeftDrawerOpen(false);
+    } else {
+      setLeftDrawerTab(tab);
+      setLeftDrawerOpen(true);
+    }
+  };
+
   const canLiveReplan = !isPlaying && currentTick > 0 && activePlan !== null;
+  const coveragePct = activePlan?.metrics.coveragePct ?? 0;
+  const conflictCount = activePlan?.metrics.conflictsDetected ?? 0;
+  const runtimeMs = activePlan?.metrics.runtimeMs ?? 0;
+
+  // Dynamic scale bar label (~10 grid cells = 20% of rangeKm)
+  const scaleMeters = Math.round(((terrainRangeKm * 1000) / GRID_WIDTH) * 10);
+  const scaleLabel = scaleMeters >= 1000 ? `${(scaleMeters / 1000).toFixed(1)} km` : `${scaleMeters} m`;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
-      {/* Compact Header */}
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3">
-        <div className="flex shrink-0 items-center gap-2">
-          <Radio className="h-4 w-4 text-sky-400" />
-          <h1 className="text-sm font-bold tracking-tight text-white">ViVaSim</h1>
-          <span className="hidden text-xs text-slate-400 lg:inline">
-            Autonomous Drone Fleet Delivery Simulator
-          </span>
-        </div>
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      {/* Full-Viewport 50×50 Map Canvas */}
+      <GridCanvas
+        grid={grid}
+        regions={regions}
+        drones={drones}
+        tasks={tasks}
+        depot={depot}
+        selectedRegionId={selectedRegionId}
+        brushMode={brushMode}
+        pickingTaskId={pickingTaskId}
+        overlayMode={overlayMode}
+        optimizedPlan={optimizedPlan}
+        baselinePlan={baselinePlan}
+        manualPlan={manualPlan}
+        activePlan={activePlan}
+        taskStatuses={taskStatuses}
+        currentTick={currentTick}
+        minDroneAltitude={minDroneAltitude}
+        toast={toast}
+        focusedEntity={focusedEntity}
+        onFocusChange={setFocusedEntity}
+        onCellAction={handleCellAction}
+      />
 
-        {/* Real-World Terrain Loader with Photon Autocomplete */}
-        <form onSubmit={handleLoadTerrain} className="flex min-w-0 items-center gap-1.5">
-          <MapIcon className="hidden h-3.5 w-3.5 shrink-0 text-emerald-400 sm:block" />
-          <div ref={terrainBoxRef} className="relative">
-            <input
-              type="text"
-              value={terrainQuery}
-              onFocus={() => {
-                if (suggestions.length > 0) setShowSuggestions(true);
-              }}
-              onChange={(e) => setTerrainQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (!showSuggestions || suggestions.length === 0) return;
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setHighlightedIdx((i) => (i + 1) % suggestions.length);
-                } else if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setHighlightedIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
-                } else if (e.key === 'Escape') {
-                  setShowSuggestions(false);
-                }
-              }}
-              placeholder="Location or lat, lng (e.g. Araku Valley)"
-              autoComplete="off"
-              className="w-44 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none sm:w-56"
-            />
-            {showSuggestions && suggestions.length > 0 && (
-              <ul
-                role="listbox"
-                className="absolute left-0 top-full z-50 mt-1 w-72 overflow-hidden rounded-md border border-slate-700 bg-slate-900 shadow-xl"
-              >
-                {suggestions.map((s, idx) => (
-                  <li key={`${s.label}-${s.lat}-${s.lng}-${idx}`}>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSuggestion(s)}
-                      onMouseEnter={() => setHighlightedIdx(idx)}
-                      className={`flex w-full items-start justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] transition ${
-                        idx === highlightedIdx
-                          ? 'bg-sky-600/30 text-white'
-                          : 'text-slate-200 hover:bg-slate-800'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium">{s.label}</div>
-                        <div className="truncate text-[9.5px] text-slate-400">{s.sublabel}</div>
-                      </div>
-                      <span className="shrink-0 font-mono text-[9px] text-slate-500">
-                        {s.lat.toFixed(2)},{s.lng.toFixed(2)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+      {/* TOP-LEFT FLOATING PILL — Brand + Location Search & Range */}
+      <div className="pointer-events-none fixed left-4 top-4 z-30 flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1.5 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center gap-1.5 pr-1">
+            <Radio className="h-4 w-4 text-teal-400" />
+            <span className="text-xs font-bold tracking-tight text-white">ViVaSim</span>
           </div>
-          <select
-            value={terrainRangeKm}
-            onChange={(e) => setTerrainRangeKm(Number(e.target.value) as 1 | 2 | 5)}
-            aria-label="Terrain coverage range"
-            className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-200"
-          >
-            <option value={1}>1 km</option>
-            <option value={2}>2 km</option>
-            <option value={5}>5 km</option>
-          </select>
-          <button
-            type="submit"
-            disabled={isLoadingTerrain || !terrainQuery.trim()}
-            className="flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
-          >
-            {isLoadingTerrain && <Loader2 className="h-3 w-3 animate-spin" />}
-            Load Terrain
-          </button>
-        </form>
-
-        <div className="hidden shrink-0 items-center gap-3 font-mono text-[10px] text-slate-400 md:flex">
-          <span>
-            Depot: <strong className="text-sky-400">({depot.x},{depot.y})</strong>
-          </span>
-          {minDroneAltitude > 0 && (
-            <span>
-              Floor: <strong className="text-sky-300">{minDroneAltitude}m</strong>
-            </span>
-          )}
-          <span>
-            Grid: <strong className="text-slate-200">50×50</strong> (v{gridVersion})
-          </span>
-          {hasManualAssignments && (
-            <span className="rounded bg-amber-900/60 px-1.5 py-0.5 text-amber-300">
-              Manual Override
-            </span>
-          )}
+          <span className="h-4 w-px bg-white/15" />
+          <form onSubmit={handleLoadTerrain} className="flex items-center gap-1.5">
+            <div ref={terrainBoxRef} className="relative">
+              <input
+                type="text"
+                value={terrainQuery}
+                onFocus={() => {
+                  if (suggestions.length > 0) setShowSuggestions(true);
+                }}
+                onChange={(e) => setTerrainQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (!showSuggestions || suggestions.length === 0) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setHighlightedIdx((i) => (i + 1) % suggestions.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setHighlightedIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+                  } else if (e.key === 'Escape') {
+                    setShowSuggestions(false);
+                  }
+                }}
+                placeholder="Search location or lat, lng..."
+                autoComplete="off"
+                className="w-40 bg-transparent text-[11.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none sm:w-52"
+              />
+              {showSuggestions && suggestions.length > 0 && (
+                <ul
+                  role="listbox"
+                  className="absolute left-0 top-full z-50 mt-2.5 w-72 overflow-hidden rounded-xl border border-white/15 bg-slate-950/95 shadow-2xl backdrop-blur-md"
+                >
+                  {suggestions.map((s, idx) => (
+                    <li key={`${s.label}-${s.lat}-${s.lng}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSuggestion(s)}
+                        onMouseEnter={() => setHighlightedIdx(idx)}
+                        className={`flex w-full items-start justify-between gap-2 px-3 py-2 text-left text-[11px] transition ${
+                          idx === highlightedIdx
+                            ? 'bg-teal-500/20 text-white'
+                            : 'text-slate-200 hover:bg-white/5'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{s.label}</div>
+                          <div className="truncate text-[9.5px] text-slate-400">{s.sublabel}</div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[9px] text-slate-500">
+                          {s.lat.toFixed(2)},{s.lng.toFixed(2)}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <select
+              value={terrainRangeKm}
+              onChange={(e) => setTerrainRangeKm(Number(e.target.value) as 1 | 2 | 5)}
+              aria-label="Coverage range"
+              className="rounded-md bg-white/5 px-1.5 py-0.5 text-[10.5px] text-slate-200 focus:outline-none"
+            >
+              <option value={1} className="bg-slate-900">1 km</option>
+              <option value={2} className="bg-slate-900">2 km</option>
+              <option value={5} className="bg-slate-900">5 km</option>
+            </select>
+            <button
+              type="submit"
+              disabled={isLoadingTerrain || !terrainQuery.trim()}
+              className="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10.5px] font-medium text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {isLoadingTerrain && <Loader2 className="h-3 w-3 animate-spin" />}
+              Load
+            </button>
+          </form>
         </div>
-      </header>
+      </div>
 
-      {/* 3-Column Delivery Workspace (flex so right sidebar expands smoothly on click) */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!isGridFullscreen && (
-          <div className="h-full w-[340px] shrink-0 overflow-hidden">
-            <TablesPanel
-              drones={drones}
-              tasks={tasks}
-              regions={regions}
-              selectedRegionId={selectedRegionId}
-              pickingTaskId={pickingTaskId}
-              taskStatuses={taskStatuses}
-              onAddDrone={(d) => setDrones((prev) => [...prev, d])}
-              onUpdateDrone={(d) => setDrones((prev) => prev.map((x) => (x.id === d.id ? d : x)))}
-              onDeleteDrone={(id) => {
-                setDrones((prev) => prev.filter((d) => d.id !== id));
-                setTasks((prev) =>
-                  prev.map((t) => (t.manualDroneId === id ? { ...t, manualDroneId: null } : t))
+      {/* TOP-RIGHT FLOATING PILLS — Status, Re-Plan & Drawer Toggles */}
+      <div className="pointer-events-none fixed right-4 top-4 z-30 flex flex-wrap items-center justify-end gap-2">
+        <div className="pointer-events-auto hidden items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1.5 font-mono text-[10.5px] shadow-2xl backdrop-blur-md lg:flex">
+          <span className="text-slate-400">
+            Coverage: <strong className="text-emerald-400">{coveragePct.toFixed(0)}%</strong>
+          </span>
+          <span className="h-3 w-px bg-white/15" />
+          <span className={conflictCount > 0 ? 'text-amber-300' : 'text-slate-400'}>
+            Conflicts: <strong>{conflictCount}</strong>
+          </span>
+          <span className="h-3 w-px bg-white/15" />
+          <span className="text-slate-400">
+            Runtime: <strong className="text-slate-200">{runtimeMs.toFixed(1)}ms</strong>
+          </span>
+        </div>
+
+        <button
+          onClick={handleReplanStart}
+          className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-teal-500 px-3.5 py-1.5 text-[11.5px] font-semibold text-slate-950 shadow-2xl transition hover:bg-teal-400"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> Re-Plan
+        </button>
+
+        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-slate-950/75 p-1 shadow-2xl backdrop-blur-md">
+          <button
+            onClick={() => openLeftDrawer('drones')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+              leftDrawerOpen && leftDrawerTab === 'drones'
+                ? 'bg-white/15 text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Plane className="h-3 w-3" /> Fleet
+          </button>
+          <button
+            onClick={() => openLeftDrawer('tasks')}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+              leftDrawerOpen && leftDrawerTab === 'tasks'
+                ? 'bg-white/15 text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Package className="h-3 w-3" /> Tasks
+          </button>
+          <button
+            onClick={() => setRightDrawerOpen((v) => !v)}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+              rightDrawerOpen
+                ? 'bg-white/15 text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <BarChart3 className="h-3 w-3" /> Analytics
+          </button>
+        </div>
+      </div>
+
+      {/* BOTTOM-LEFT SPATIAL ORIENTATION OVERLAY */}
+      <div className="pointer-events-none fixed bottom-4 left-4 z-20 hidden flex-col gap-1.5 rounded-xl border border-white/10 bg-slate-950/65 px-3 py-2 text-[10px] text-slate-300 shadow-xl backdrop-blur-md md:flex">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1 font-mono font-semibold text-white">
+            <Compass className="h-3.5 w-3.5 text-teal-400" />
+            <span>N</span>
+          </div>
+          <div className="flex flex-col items-center">
+            <span className="font-mono text-[9px] text-slate-400">{scaleLabel}</span>
+            <div className="h-1 w-14 rounded-full border-x border-b border-slate-300/80" />
+          </div>
+        </div>
+        <div className="font-mono text-[9.5px] text-slate-400">
+          {loadedLocationLabel}
+          {loadedCoords
+            ? ` · ${loadedCoords.lat.toFixed(3)}, ${loadedCoords.lng.toFixed(3)}`
+            : ` · Depot (${depot.x}, ${depot.y})`}
+          {minDroneAltitude > 0 ? ` · Floor ${minDroneAltitude}m` : ''}
+        </div>
+      </div>
+
+      {/* BOTTOM-CENTER FLOATING DOCK — Map Tools + Playback */}
+      <div className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2">
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/10 bg-slate-950/80 px-3 py-1.5 shadow-2xl backdrop-blur-md">
+          {/* Quick Tool Toggles */}
+          <div className="flex items-center gap-1">
+            <button
+              title="Select & inspect drone/task"
+              onClick={() => {
+                setBrushMode('SELECT');
+                setPickingTaskId(null);
+              }}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                brushMode === 'SELECT'
+                  ? 'bg-teal-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <MousePointer2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Select</span>
+            </button>
+            <button
+              title="Add or edit tasks"
+              onClick={() => {
+                setLeftDrawerTab('tasks');
+                setLeftDrawerOpen(true);
+              }}
+              className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Task</span>
+            </button>
+            <button
+              title="Paint No-Fly Zone"
+              onClick={() => {
+                setSelectedRegionId(NFZ_REGION_ID);
+                setBrushMode(
+                  brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
+                    ? 'SELECT'
+                    : 'PAINT_REGION'
                 );
               }}
-              onDrainDroneBattery={(id) =>
-                setDrones((prev) =>
-                  prev.map((d) =>
-                    d.id === id ? { ...d, battery: Math.max(0, Math.round(d.battery - d.maxBattery * 0.25)) } : d
-                  )
-                )
-              }
-              onAddTask={(t) => setTasks((prev) => [...prev, t])}
-              onUpdateTask={(t) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))}
-              onDeleteTask={(id) => {
-                setTasks((prev) => prev.filter((t) => t.id !== id));
-                if (pickingTaskId === id) {
-                  setPickingTaskId(null);
-                  setBrushMode('PAINT_REGION');
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
+                  ? 'bg-rose-500 text-white'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <ShieldBan className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">NFZ</span>
+            </button>
+            <button
+              title="Erase painted cell"
+              onClick={() => setBrushMode(brushMode === 'ERASE' ? 'SELECT' : 'ERASE')}
+              className={`rounded-full p-1.5 transition ${
+                brushMode === 'ERASE'
+                  ? 'bg-slate-600 text-white'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Eraser className="h-3.5 w-3.5" />
+            </button>
+            <button
+              title="Move start depot"
+              onClick={() => setBrushMode(brushMode === 'SET_DEPOT' ? 'SELECT' : 'SET_DEPOT')}
+              className={`rounded-full p-1.5 transition ${
+                brushMode === 'SET_DEPOT'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <MapPin className="h-3.5 w-3.5" />
+            </button>
+            <button
+              title="Terrain layers & regions"
+              onClick={() => openLeftDrawer('regions')}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                leftDrawerOpen && leftDrawerTab === 'regions'
+                  ? 'bg-white/15 text-white'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Layers</span>
+            </button>
+          </div>
+
+          <span className="h-5 w-px bg-white/15" />
+
+          {/* Playback Controls */}
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                if (currentTick >= makespan && makespan > 0) {
+                  setCurrentTick(0);
+                  setIsPlaying(true);
+                } else {
+                  setIsPlaying((p) => !p);
                 }
               }}
-              onPickTaskDest={(id) => {
-                setPickingTaskId(id);
-                if (id) setBrushMode('PICK_TASK');
-                else setBrushMode('PAINT_REGION');
-              }}
-              onAddRegion={(r) => setRegions((prev) => [...prev, r])}
-              onUpdateRegion={handleUpdateRegion}
-              onDeleteRegion={handleDeleteRegion}
-              onSelectRegion={(id) => {
-                setSelectedRegionId(id);
-                setBrushMode('PAINT_REGION');
-              }}
-            />
-          </div>
-        )}
-
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <GridCanvas
-            grid={grid}
-            regions={regions}
-            drones={drones}
-            tasks={tasks}
-            depot={depot}
-            selectedRegionId={selectedRegionId}
-            brushMode={brushMode}
-            pickingTaskId={pickingTaskId}
-            overlayMode={overlayMode}
-            hasManualPlan={Boolean(manualPlan)}
-            optimizedPlan={optimizedPlan}
-            baselinePlan={baselinePlan}
-            manualPlan={manualPlan}
-            activePlan={activePlan}
-            taskStatuses={taskStatuses}
-            currentTick={currentTick}
-            makespan={makespan}
-            isPlaying={isPlaying}
-            playbackSpeed={playbackSpeed}
-            toast={toast}
-            isGridFullscreen={isGridFullscreen}
-            onToggleGridFullscreen={() => setIsGridFullscreen((f) => !f)}
-            onBrushModeChange={(mode) => {
-              setBrushMode(mode);
-              if (mode !== 'PICK_TASK') setPickingTaskId(null);
-            }}
-            onOverlayModeChange={setOverlayMode}
-            onCellAction={handleCellAction}
-            onPlayPause={() => {
-              if (currentTick >= makespan && makespan > 0) {
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-teal-500 text-slate-950 transition hover:bg-teal-400"
+              title={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              onClick={() => {
+                setIsPlaying(false);
                 setCurrentTick(0);
-                setIsPlaying(true);
-              } else {
-                setIsPlaying((p) => !p);
-              }
-            }}
-            onResetPlayback={() => {
-              setIsPlaying(false);
-              setCurrentTick(0);
-            }}
-            onSpeedChange={setPlaybackSpeed}
-            onTickChange={(t) => {
-              setIsPlaying(false);
-              setCurrentTick(t);
-            }}
-          />
+              }}
+              title="Reset playback"
+              className="rounded-full p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="w-12 text-right font-mono text-[10px] text-slate-400">
+                {currentTick}/{makespan}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(0, makespan)}
+                value={Math.min(currentTick, makespan)}
+                onChange={(e) => {
+                  setIsPlaying(false);
+                  setCurrentTick(Number(e.target.value));
+                }}
+                className="h-1.5 w-24 cursor-pointer accent-teal-400 sm:w-32"
+              />
+            </div>
+            <div className="flex overflow-hidden rounded-full border border-white/10 text-[9.5px]">
+              {([1, 2, 4] as const).map((sp) => (
+                <button
+                  key={sp}
+                  onClick={() => setPlaybackSpeed(sp)}
+                  className={`px-1.5 py-0.5 font-mono transition ${
+                    playbackSpeed === sp
+                      ? 'bg-white/20 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {sp}x
+                </button>
+              ))}
+            </div>
+            <select
+              value={overlayMode}
+              onChange={(e) => setOverlayMode(e.target.value as RouteOverlayMode)}
+              aria-label="Route overlay"
+              className="hidden rounded-full border border-white/10 bg-slate-900/90 px-2 py-0.5 text-[10px] text-slate-200 focus:outline-none md:block"
+            >
+              <option value="Optimized">Optimized</option>
+              <option value="Baseline">Baseline</option>
+              <option value="Both">Both</option>
+              {manualPlan && <option value="Manual">Manual</option>}
+            </select>
+          </div>
         </div>
+      </div>
 
-        {!isGridFullscreen && (
-          <ResultsPanel
-            baselinePlan={baselinePlan}
-            optimizedPlan={optimizedPlan}
-            manualPlan={manualPlan}
-            overlayMode={overlayMode}
-            pendingLiveEdit={pendingLiveEdit}
-            weights={weights}
-            minSafetyDistance={minSafetyDistance}
-            minDroneAltitude={minDroneAltitude}
-            canLiveReplan={canLiveReplan}
-            onWeightsChange={setWeights}
-            onMinSafetyDistanceChange={setMinSafetyDistance}
-            onMinDroneAltitudeChange={setMinDroneAltitude}
-            onReplanStart={handleReplanStart}
-            onReplanLive={handleReplanLive}
-            onResetPreset={handleResetPreset}
-          />
-        )}
+      {/* LEFT EDGE DRAWER — Fleet / Tasks / Layers (closed by default) */}
+      <div
+        className={`fixed bottom-0 left-0 top-0 z-40 w-[370px] max-w-[92vw] border-r border-white/10 shadow-2xl transition-transform duration-200 ease-out ${
+          leftDrawerOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <TablesPanel
+          drones={drones}
+          tasks={tasks}
+          regions={regions}
+          selectedRegionId={selectedRegionId}
+          pickingTaskId={pickingTaskId}
+          taskStatuses={taskStatuses}
+          activeTab={leftDrawerTab}
+          onTabChange={setLeftDrawerTab}
+          onClose={() => setLeftDrawerOpen(false)}
+          onAddDrone={(d) => setDrones((prev) => [...prev, d])}
+          onUpdateDrone={(d) => setDrones((prev) => prev.map((x) => (x.id === d.id ? d : x)))}
+          onDeleteDrone={(id) => {
+            setDrones((prev) => prev.filter((d) => d.id !== id));
+            setTasks((prev) =>
+              prev.map((t) => (t.manualDroneId === id ? { ...t, manualDroneId: null } : t))
+            );
+          }}
+          onDrainDroneBattery={(id) =>
+            setDrones((prev) =>
+              prev.map((d) =>
+                d.id === id
+                  ? { ...d, battery: Math.max(0, Math.round(d.battery - d.maxBattery * 0.25)) }
+                  : d
+              )
+            )
+          }
+          onAddTask={(t) => setTasks((prev) => [...prev, t])}
+          onUpdateTask={(t) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))}
+          onDeleteTask={(id) => {
+            setTasks((prev) => prev.filter((t) => t.id !== id));
+            if (pickingTaskId === id) {
+              setPickingTaskId(null);
+              setBrushMode('SELECT');
+            }
+          }}
+          onPickTaskDest={(id) => {
+            setPickingTaskId(id);
+            if (id) {
+              setBrushMode('PICK_TASK');
+              setLeftDrawerOpen(false);
+              showToast('Click any cell on the map to set task destination');
+            } else {
+              setBrushMode('SELECT');
+            }
+          }}
+          onAddRegion={(r) => setRegions((prev) => [...prev, r])}
+          onUpdateRegion={handleUpdateRegion}
+          onDeleteRegion={handleDeleteRegion}
+          onSelectRegion={(id) => {
+            setSelectedRegionId(id);
+            setBrushMode('PAINT_REGION');
+          }}
+        />
+      </div>
+
+      {/* RIGHT EDGE DRAWER — Analytics & Settings (closed by default) */}
+      <div
+        className={`fixed bottom-0 right-0 top-0 z-40 w-[350px] max-w-[92vw] border-l border-white/10 shadow-2xl transition-transform duration-200 ease-out ${
+          rightDrawerOpen ? 'translate-x-0' : 'translate-x-full'
+        }`}
+      >
+        <ResultsPanel
+          baselinePlan={baselinePlan}
+          optimizedPlan={optimizedPlan}
+          manualPlan={manualPlan}
+          overlayMode={overlayMode}
+          pendingLiveEdit={pendingLiveEdit}
+          weights={weights}
+          minSafetyDistance={minSafetyDistance}
+          minDroneAltitude={minDroneAltitude}
+          canLiveReplan={canLiveReplan}
+          onWeightsChange={setWeights}
+          onMinSafetyDistanceChange={setMinSafetyDistance}
+          onMinDroneAltitudeChange={setMinDroneAltitude}
+          onReplanStart={handleReplanStart}
+          onReplanLive={handleReplanLive}
+          onResetPreset={handleResetPreset}
+          onClose={() => setRightDrawerOpen(false)}
+        />
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Lightbulb,
   MessageSquareWarning,
@@ -10,12 +11,12 @@ import {
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  X,
   Zap,
 } from 'lucide-react';
 import { ObjectiveWeights, PlanResult, ViolationCode } from '../types';
+import { OPTIMIZATION_PRESETS, OptimizationPresetId } from '../engine/constants';
 import { RouteOverlayMode } from './GridCanvas';
-
-export type ResultsSection = 'actions' | 'weights' | 'comparison' | 'diagnostics' | 'conflicts';
 
 interface ResultsPanelProps {
   baselinePlan: PlanResult | null;
@@ -33,6 +34,7 @@ interface ResultsPanelProps {
   onReplanStart: () => void;
   onReplanLive: () => void;
   onResetPreset: () => void;
+  onClose?: () => void;
 }
 
 const VIOLATION_TITLES: Record<ViolationCode, string> = {
@@ -60,6 +62,25 @@ interface ComparisonRow {
   format: (v: number, plan: PlanResult | null) => string;
 }
 
+type AnalyticsTab = 'comparison' | 'diagnostics' | 'conflicts';
+
+function detectActivePreset(weights: ObjectiveWeights): OptimizationPresetId | 'custom' {
+  for (const [id, preset] of Object.entries(OPTIMIZATION_PRESETS) as Array<
+    [OptimizationPresetId, (typeof OPTIMIZATION_PRESETS)[OptimizationPresetId]]
+  >) {
+    const pw = preset.weights;
+    if (
+      Math.abs(weights.wTime - pw.wTime) < 1e-6 &&
+      Math.abs(weights.wBattery - pw.wBattery) < 1e-6 &&
+      Math.abs(weights.wPriority - pw.wPriority) < 1e-6 &&
+      Math.abs(weights.wSafety - pw.wSafety) < 1e-6
+    ) {
+      return id;
+    }
+  }
+  return 'custom';
+}
+
 export function ResultsPanel({
   baselinePlan,
   optimizedPlan,
@@ -76,9 +97,12 @@ export function ResultsPanel({
   onReplanStart,
   onReplanLive,
   onResetPreset,
+  onClose,
 }: ResultsPanelProps) {
-  // Sidebar-controlled panel visibility (starts collapsed to the icon rail)
-  const [activeSection, setActiveSection] = useState<ResultsSection | null>(null);
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>('comparison');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const activePreset = detectActivePreset(weights);
   const showManual = Boolean(manualPlan);
 
   const rows: ComparisonRow[] =
@@ -166,7 +190,6 @@ export function ResultsPanel({
         ]
       : [];
 
-  // Tie-break Conflicts (D/R/U) winner highlighting by fewer total conflictsDetected
   const getWinnerClass = (val: number, tieVal: number | undefined, row: ComparisonRow) => {
     const entries: { v: number; t: number }[] = [
       { v: row.baseline, t: row.baselineTie ?? 0 },
@@ -190,7 +213,6 @@ export function ResultsPanel({
     return 'text-emerald-400 font-semibold';
   };
 
-  // Sync diagnostics with currently active overlay plan
   const displayPlan =
     overlayMode === 'Baseline'
       ? baselinePlan
@@ -203,408 +225,439 @@ export function ResultsPanel({
   const conflicts = displayPlan?.conflicts ?? [];
   const autoSkippedCount = displayPlan?.autoSkippedTaskIds?.length ?? 0;
 
-  const toggleSection = (sec: ResultsSection) => {
-    setActiveSection((prev) => (prev === sec ? null : sec));
-  };
-
-  const navItems: Array<{
-    id: ResultsSection;
-    label: string;
-    icon: typeof RefreshCw;
-    badge?: number;
-    badgeTone?: 'rose' | 'sky' | 'amber';
-  }> = [
-    { id: 'actions', label: 'Actions & Re-Plan', icon: RefreshCw },
-    { id: 'weights', label: 'Objective & Safety Weights', icon: SlidersHorizontal },
-    { id: 'comparison', label: 'Planner Comparison', icon: BarChart3 },
-    {
-      id: 'diagnostics',
-      label: 'Diagnostics (Violations & Tips)',
-      icon: ShieldAlert,
-      badge: violations.length + tips.length || undefined,
-      badgeTone: violations.length > 0 ? 'rose' : 'sky',
-    },
-    {
-      id: 'conflicts',
-      label: 'Conflict Resolution Log',
-      icon: MessageSquareWarning,
-      badge: conflicts.length || undefined,
-      badgeTone: 'amber',
-    },
-  ];
-
-  const badgeClass = (tone?: 'rose' | 'sky' | 'amber') => {
-    if (tone === 'rose') return 'bg-rose-500 text-white';
-    if (tone === 'sky') return 'bg-sky-500 text-white';
-    return 'bg-amber-500 text-slate-950';
-  };
-
   return (
-    <aside className="flex h-full overflow-hidden border-l border-slate-800 bg-slate-900/70 text-xs">
-      {/* Drawer content — visible only after clicking a sidebar icon */}
-      {activeSection && (
-        <div className="flex h-full w-[308px] flex-col gap-2.5 overflow-y-auto border-r border-slate-800 p-2.5">
-          <div className="flex items-center justify-between border-b border-slate-800/80 pb-1.5">
+    <aside className="flex h-full w-full flex-col overflow-hidden bg-slate-950/80 text-xs backdrop-blur-md">
+      {/* Drawer Header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Analytics &amp; Settings</h2>
+          <p className="text-[10.5px] text-slate-400">
+            Active plan: <span className="text-slate-200">{displayPlan?.label ?? '—'}</span>
+          </p>
+        </div>
+        {onClose && (
+          <button
+            onClick={onClose}
+            title="Close drawer (Esc)"
+            className="rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {/* Optimization Mode Presets */}
+        <section className="space-y-2 rounded-xl border border-white/10 bg-slate-900/60 p-3">
+          <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
-              {navItems.find((n) => n.id === activeSection)?.label}
+              Optimization Mode
             </span>
-            <button
-              onClick={() => setActiveSection(null)}
-              title="Collapse panel"
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
+            {activePreset === 'custom' && (
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[9.5px] font-semibold text-amber-300">
+                Custom
+              </span>
+            )}
           </div>
 
-          {/* Action Bar */}
-          {activeSection === 'actions' && (
-            <section className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="flex flex-col gap-1.5">
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-950/80 p-1">
+            {(['balanced', 'fastest', 'max_safety'] as OptimizationPresetId[]).map((id) => {
+              const preset = OPTIMIZATION_PRESETS[id];
+              const isSelected = activePreset === id;
+              return (
                 <button
-                  onClick={onReplanStart}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md bg-sky-600 py-1.5 text-xs font-semibold text-white shadow hover:bg-sky-500"
+                  key={id}
+                  type="button"
+                  onClick={() => onWeightsChange({ ...preset.weights })}
+                  className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
+                    isSelected
+                      ? 'bg-teal-500 text-slate-950 shadow'
+                      : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                  }`}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" /> Re-Plan Now
+                  {preset.label}
                 </button>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    onClick={onReplanLive}
-                    disabled={!canLiveReplan}
-                    title={
-                      canLiveReplan
-                        ? 'Re-plan remaining tasks from current paused positions'
-                        : 'Pause simulation mid-run (tick > 0) to enable'
-                    }
-                    className={`flex items-center justify-center gap-1 rounded py-1 text-[11px] font-medium text-white disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 ${
-                      pendingLiveEdit && canLiveReplan
-                        ? 'animate-pulse bg-emerald-500 ring-1 ring-emerald-300'
-                        : 'bg-emerald-600/80 hover:bg-emerald-500'
-                    }`}
-                  >
-                    <Zap className="h-3 w-3" /> Pause & Re-Plan Live
-                  </button>
-                  <button
-                    onClick={onResetPreset}
-                    className="flex items-center justify-center gap-1 rounded bg-slate-800 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Reset Preset
-                  </button>
-                </div>
-              </div>
-              {pendingLiveEdit && canLiveReplan && (
-                <div className="rounded border border-emerald-700/60 bg-emerald-950/40 px-2 py-1 text-center text-[10px] text-emerald-300">
-                  Pending changes — click <strong>Pause &amp; Re-Plan Live</strong> to apply.
-                </div>
-              )}
-              {optimizedPlan && baselinePlan && (
-                <div className="rounded bg-slate-900 px-2 py-1 text-center font-mono text-[10px] text-slate-400">
-                  Optimized:{' '}
-                  <span className="text-emerald-400">{optimizedPlan.metrics.runtimeMs.toFixed(1)} ms</span>
-                  {' | '}
-                  Baseline:{' '}
-                  <span className="text-sky-400">{baselinePlan.metrics.runtimeMs.toFixed(1)} ms</span>
-                </div>
-              )}
-            </section>
-          )}
+              );
+            })}
+          </div>
 
-          {/* Objective & Safety Sliders */}
-          {activeSection === 'weights' && (
-            <section className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
-                <span>Objective &amp; Safety Weights</span>
-              </div>
+          <p className="text-[10.5px] leading-snug text-slate-400">
+            {activePreset === 'custom'
+              ? 'Custom solver weights active. Select a preset to reset.'
+              : OPTIMIZATION_PRESETS[activePreset].description}
+          </p>
+        </section>
 
-              {(
-                [
-                  ['wTime', 'Time (w1)'],
-                  ['wBattery', 'Battery (w2)'],
-                  ['wPriority', 'Priority (w3)'],
-                  ['wSafety', 'Safety (w4)'],
-                ] as const
-              ).map(([key, label]) => (
-                <div key={key} className="space-y-0.5">
-                  <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>{label}</span>
-                    <span className="font-mono text-slate-200">{weights[key].toFixed(1)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={5}
-                    step={0.5}
-                    value={weights[key]}
-                    onChange={(e) => onWeightsChange({ ...weights, [key]: Number(e.target.value) })}
-                    className="h-1.5 w-full cursor-pointer accent-sky-500"
-                  />
-                </div>
-              ))}
+        {/* Physical Safety Limits */}
+        <section className="space-y-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+            Physical Safety Limits
+          </div>
 
-              <div className="space-y-0.5 pt-1">
-                <div
-                  className="flex justify-between text-[10px] text-slate-400"
-                  title="Triggers SEPARATION_VIOLATION whenever Euclidean distance <= this value (1.0 enforces a 1-cell clearance gap)"
-                >
-                  <span>Min Cell Gap (≤ cells)</span>
-                  <span className="font-mono text-amber-300">{minSafetyDistance.toFixed(1)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={3}
-                  step={0.5}
-                  value={minSafetyDistance}
-                  onChange={(e) => onMinSafetyDistanceChange(Number(e.target.value))}
-                  className="h-1.5 w-full cursor-pointer accent-amber-500"
-                />
-              </div>
-
-              <div className="space-y-0.5 pt-1">
-                <div
-                  className="flex justify-between text-[10px] text-slate-400"
-                  title="Minimum flight floor (meters AGL). Drones whose peak altitude is below this floor cannot fly."
-                >
-                  <span>Min Drone Altitude (m AGL)</span>
-                  <span className="font-mono text-sky-300">{minDroneAltitude}m</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={150}
-                  step={10}
-                  value={minDroneAltitude}
-                  onChange={(e) => onMinDroneAltitudeChange(Number(e.target.value))}
-                  className="h-1.5 w-full cursor-pointer accent-sky-400"
-                />
-              </div>
-            </section>
-          )}
-
-          {/* Side-by-Side Comparison Table */}
-          {activeSection === 'comparison' && (
-            <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="mb-1.5 font-semibold text-slate-200">Planner Comparison</div>
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-[10.5px]">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-[10px] text-slate-400">
-                      <th className="py-1 pr-1">Metric</th>
-                      <th className="py-1 pr-1 text-right">Baseline</th>
-                      <th className="py-1 pr-1 text-right">Optimized</th>
-                      {showManual && <th className="py-1 text-right">Manual</th>}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono">
-                    {rows.map((row) => (
-                      <tr key={row.label} className="hover:bg-slate-900/50">
-                        <td className="py-1 pr-1 font-sans text-slate-400">{row.label}</td>
-                        <td className={`py-1 pr-1 text-right ${getWinnerClass(row.baseline, row.baselineTie, row)}`}>
-                          {row.format(row.baseline, baselinePlan)}
-                        </td>
-                        <td className={`py-1 pr-1 text-right ${getWinnerClass(row.optimized, row.optimizedTie, row)}`}>
-                          {row.format(row.optimized, optimizedPlan)}
-                        </td>
-                        {showManual && row.manual !== undefined && (
-                          <td className={`py-1 text-right ${getWinnerClass(row.manual, row.manualTie, row)}`}>
-                            {row.format(row.manual, manualPlan)}
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {/* Separated Hard Violations (Rose) & Efficiency Tips (Sky) */}
-          {activeSection === 'diagnostics' && (
-            <section className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
-                <span className="font-semibold text-slate-200">Diagnostics</span>
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-medium text-slate-300">
-                  {displayPlan?.label ?? '—'}
-                </span>
-              </div>
-
-              <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px]">
-                <span className="rounded border border-rose-500/40 bg-rose-500/20 px-1.5 py-0.5 font-semibold text-rose-300">
-                  {violations.length} {violations.length === 1 ? 'Violation' : 'Violations'}
-                </span>
-                <span className="rounded border border-sky-500/40 bg-sky-500/20 px-1.5 py-0.5 font-semibold text-sky-300">
-                  {tips.length} {tips.length === 1 ? 'Tip' : 'Tips'}
-                </span>
-                {autoSkippedCount > 0 && (
-                  <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-slate-400">
-                    {autoSkippedCount} Auto (unassigned)
-                  </span>
-                )}
-              </div>
-
-              {violations.length === 0 && tips.length === 0 ? (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5" /> All clear — no violations or tips.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {/* Hard Violations Subsection */}
-                  {violations.length > 0 && (
-                    <div>
-                      <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-rose-300">
-                        <ShieldAlert className="h-3 w-3 text-rose-400" />
-                        <span>Hard Violations</span>
-                      </div>
-                      <div className="space-y-1.5 pr-0.5">
-                        {violations.map((v, i) => (
-                          <div
-                            key={`v-${i}`}
-                            className="rounded border border-rose-700/70 bg-rose-950/45 p-1.5 text-[10px] text-rose-100"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <div className="flex items-center gap-1 font-semibold text-rose-200">
-                                <AlertCircle className="h-3 w-3 shrink-0 text-rose-400" />
-                                <span>{VIOLATION_TITLES[v.code] ?? 'Blocked'}</span>
-                              </div>
-                              <span
-                                className="rounded bg-rose-950 px-1 py-0 font-mono text-[8.5px] text-rose-300/70"
-                                title={v.code}
-                              >
-                                {v.code}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 leading-snug text-rose-100/90">{v.message}</p>
-                            {v.details && (
-                              <details className="mt-1">
-                                <summary className="cursor-pointer text-[9.5px] text-rose-300/80 hover:text-rose-200">
-                                  Show per-drone breakdown
-                                </summary>
-                                <p className="mt-0.5 font-mono text-[9px] leading-snug text-rose-200/80">
-                                  {v.details}
-                                </p>
-                              </details>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {violations.length > 0 && tips.length > 0 && (
-                    <div className="border-t border-slate-800/80" />
-                  )}
-
-                  {/* Efficiency Tips Subsection */}
-                  {tips.length > 0 && (
-                    <div>
-                      <div className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
-                        <Lightbulb className="h-3 w-3 text-sky-400" />
-                        <span>Efficiency Tips</span>
-                      </div>
-                      <div className="space-y-1.5 pr-0.5">
-                        {tips.map((w, i) => (
-                          <div
-                            key={`w-${i}`}
-                            className="rounded border border-sky-700/60 bg-sky-950/35 p-1.5 text-[10px] text-sky-100"
-                          >
-                            <div className="flex items-center gap-1 font-semibold text-sky-200">
-                              <Lightbulb className="h-3 w-3 shrink-0 text-sky-400" />
-                              <span>
-                                {w.tid}: Swap {w.assignedDroneName} → {w.betterDroneName}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 leading-snug text-sky-100/85">{w.reason}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* Conflict Detection & Resolution Log */}
-          {activeSection === 'conflicts' && (
-            <section className="flex min-h-[160px] flex-1 flex-col rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="mb-1.5 flex items-center justify-between font-semibold text-slate-200">
-                <span>Conflict Resolution Log ({conflicts.length})</span>
-                <span className="text-[10px] font-normal text-slate-400">
-                  {displayPlan?.label ?? ''}
-                </span>
-              </div>
-
-              {conflicts.length === 0 ? (
-                <p className="text-[11px] text-slate-500">No inter-drone conflicts detected.</p>
-              ) : (
-                <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-                  {conflicts.map((c) => (
-                    <div
-                      key={c.id}
-                      className="rounded border border-slate-800 bg-slate-900/70 p-1.5 text-[10px]"
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-mono font-semibold text-slate-200">
-                          t={c.tick} ({c.x},{c.y}) • {c.type}
-                        </span>
-                        <span
-                          className={`rounded px-1 py-0 text-[9px] font-bold ${
-                            c.resolved
-                              ? 'bg-emerald-900/70 text-emerald-300'
-                              : 'bg-rose-900/70 text-rose-300'
-                          }`}
-                        >
-                          {c.resolved ? 'RESOLVED' : 'UNRESOLVED'}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-slate-300">
-                        {c.droneA} vs {c.droneB}
-                      </div>
-                      <div className="mt-0.5 text-slate-400">{c.resolution}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-      )}
-
-      {/* Persistent Vertical Sidebar Rail */}
-      <nav
-        aria-label="Analysis Panels"
-        className="flex h-full w-11 shrink-0 flex-col items-center gap-1.5 bg-slate-950/90 py-2"
-      >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeSection === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => toggleSection(item.id)}
-              title={item.label}
-              aria-label={item.label}
-              className={`relative flex h-8 w-8 items-center justify-center rounded-md transition ${
-                isActive
-                  ? 'bg-sky-600 text-white shadow'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-white'
-              }`}
+          <div className="space-y-1">
+            <div
+              className="flex items-center justify-between text-[11px]"
+              title="Minimum flight floor (meters AGL). Drones whose peak altitude is below this floor cannot fly."
             >
-              <Icon className="h-4 w-4" />
-              {item.badge !== undefined && item.badge > 0 && (
-                <span
-                  className={`absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold ${badgeClass(
-                    item.badgeTone
-                  )}`}
-                >
-                  {item.badge}
-                </span>
+              <span className="text-slate-300">Min Drone Altitude (m)</span>
+              <span className="font-mono font-semibold text-teal-300">{minDroneAltitude}m</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={150}
+              step={5}
+              value={minDroneAltitude}
+              onChange={(e) => onMinDroneAltitudeChange(Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-teal-400"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div
+              className="flex items-center justify-between text-[11px]"
+              title="Triggers SEPARATION_VIOLATION whenever Euclidean distance <= this value (1.0 enforces a 1-cell clearance gap)."
+            >
+              <span className="text-slate-300">Min Cell Gap</span>
+              <span className="font-mono font-semibold text-amber-300">
+                {minSafetyDistance.toFixed(1)} cells
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={3}
+              step={0.5}
+              value={minSafetyDistance}
+              onChange={(e) => onMinSafetyDistanceChange(Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-amber-400"
+            />
+          </div>
+
+          {/* Hidden Advanced Tuning Accordion (collapsed by default) */}
+          <div className="border-t border-white/10 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex w-full items-center justify-between rounded-md py-1 text-[11px] font-medium text-slate-400 transition hover:text-slate-200"
+            >
+              <span className="flex items-center gap-1.5">
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Advanced Tuning
+              </span>
+              {showAdvanced ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
               )}
             </button>
-          );
-        })}
-      </nav>
+
+            {showAdvanced && (
+              <div className="mt-2 space-y-2 rounded-lg border border-white/5 bg-slate-950/60 p-2.5">
+                {(
+                  [
+                    ['wTime', 'Time (w1)'],
+                    ['wBattery', 'Battery (w2)'],
+                    ['wPriority', 'Missed Priority (w3)'],
+                    ['wSafety', 'Safety / Conflicts (w4)'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <div key={key} className="space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-slate-400">
+                      <span>{label}</span>
+                      <span className="font-mono text-slate-200">{weights[key].toFixed(1)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={5}
+                      step={0.5}
+                      value={weights[key]}
+                      onChange={(e) => onWeightsChange({ ...weights, [key]: Number(e.target.value) })}
+                      className="h-1.5 w-full cursor-pointer accent-sky-400"
+                    />
+                  </div>
+                ))}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onWeightsChange({ ...OPTIMIZATION_PRESETS.balanced.weights })}
+                    className="text-[10.5px] font-medium text-teal-400 hover:text-teal-300"
+                  >
+                    Reset to Balanced
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Actions */}
+        <section className="space-y-2 rounded-xl border border-white/10 bg-slate-900/60 p-3">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              onClick={onReplanStart}
+              className="col-span-2 flex items-center justify-center gap-1.5 rounded-lg bg-teal-500 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-teal-400"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-Plan Now
+            </button>
+            <button
+              onClick={onReplanLive}
+              disabled={!canLiveReplan}
+              title={
+                canLiveReplan
+                  ? 'Re-plan remaining tasks from current paused positions'
+                  : 'Pause simulation mid-run (tick > 0) to enable'
+              }
+              className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium text-white transition disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 ${
+                pendingLiveEdit && canLiveReplan
+                  ? 'animate-pulse bg-emerald-500 ring-1 ring-emerald-300'
+                  : 'bg-emerald-600/80 hover:bg-emerald-500'
+              }`}
+            >
+              <Zap className="h-3 w-3" /> Live Re-Plan
+            </button>
+            <button
+              onClick={onResetPreset}
+              className="flex items-center justify-center gap-1 rounded-lg bg-slate-800 py-1.5 text-[11px] font-medium text-slate-300 transition hover:bg-slate-700"
+            >
+              <RotateCcw className="h-3 w-3" /> Reset Preset
+            </button>
+          </div>
+          {pendingLiveEdit && canLiveReplan && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-2.5 py-1.5 text-center text-[10.5px] text-emerald-300">
+              Pending edits — click <strong>Live Re-Plan</strong> to apply.
+            </div>
+          )}
+        </section>
+
+        {/* Sub-tabs: Comparison / Diagnostics / Conflicts */}
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-950/80 p-1">
+          <button
+            onClick={() => setActiveTab('comparison')}
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[10.5px] font-medium transition ${
+              activeTab === 'comparison'
+                ? 'bg-white/10 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="h-3 w-3" /> Compare
+          </button>
+          <button
+            onClick={() => setActiveTab('diagnostics')}
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[10.5px] font-medium transition ${
+              activeTab === 'diagnostics'
+                ? 'bg-white/10 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShieldAlert className="h-3 w-3" /> Issues
+            {violations.length + tips.length > 0 && (
+              <span
+                className={`rounded-full px-1 font-mono text-[9px] font-bold ${
+                  violations.length > 0 ? 'bg-rose-500 text-white' : 'bg-sky-500 text-slate-950'
+                }`}
+              >
+                {violations.length + tips.length}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => setActiveTab('conflicts')}
+            className={`flex items-center justify-center gap-1 rounded-md py-1.5 text-[10.5px] font-medium transition ${
+              activeTab === 'conflicts'
+                ? 'bg-white/10 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MessageSquareWarning className="h-3 w-3" /> Conflicts
+            {conflicts.length > 0 && (
+              <span className="rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold text-slate-950">
+                {conflicts.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Tab: Comparison Table */}
+        {activeTab === 'comparison' && (
+          <section className="rounded-xl border border-white/10 bg-slate-900/60 p-3">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[10.5px]">
+                <thead>
+                  <tr className="border-b border-white/10 text-[10px] text-slate-400">
+                    <th className="py-1.5 pr-1">Metric</th>
+                    <th className="py-1.5 pr-1 text-right">Baseline</th>
+                    <th className="py-1.5 pr-1 text-right">Optimized</th>
+                    {showManual && <th className="py-1.5 text-right">Manual</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5 font-mono">
+                  {rows.map((row) => (
+                    <tr key={row.label} className="hover:bg-white/5">
+                      <td className="py-1.5 pr-1 font-sans text-slate-400">{row.label}</td>
+                      <td
+                        className={`py-1.5 pr-1 text-right ${getWinnerClass(
+                          row.baseline,
+                          row.baselineTie,
+                          row
+                        )}`}
+                      >
+                        {row.format(row.baseline, baselinePlan)}
+                      </td>
+                      <td
+                        className={`py-1.5 pr-1 text-right ${getWinnerClass(
+                          row.optimized,
+                          row.optimizedTie,
+                          row
+                        )}`}
+                      >
+                        {row.format(row.optimized, optimizedPlan)}
+                      </td>
+                      {showManual && row.manual !== undefined && (
+                        <td
+                          className={`py-1.5 text-right ${getWinnerClass(
+                            row.manual,
+                            row.manualTie,
+                            row
+                          )}`}
+                        >
+                          {row.format(row.manual, manualPlan)}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* Tab: Diagnostics (Hard Violations + Efficiency Tips) */}
+        {activeTab === 'diagnostics' && (
+          <section className="space-y-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <span className="rounded border border-rose-500/40 bg-rose-500/20 px-1.5 py-0.5 font-semibold text-rose-300">
+                {violations.length} {violations.length === 1 ? 'Violation' : 'Violations'}
+              </span>
+              <span className="rounded border border-sky-500/40 bg-sky-500/20 px-1.5 py-0.5 font-semibold text-sky-300">
+                {tips.length} {tips.length === 1 ? 'Tip' : 'Tips'}
+              </span>
+              {autoSkippedCount > 0 && (
+                <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-slate-400">
+                  {autoSkippedCount} Auto (unassigned)
+                </span>
+              )}
+            </div>
+
+            {violations.length === 0 && tips.length === 0 ? (
+              <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" /> All clear — no violations or tips.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {violations.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-rose-300">
+                      <ShieldAlert className="h-3 w-3 text-rose-400" />
+                      <span>Hard Violations</span>
+                    </div>
+                    {violations.map((v, i) => (
+                      <div
+                        key={`v-${i}`}
+                        className="rounded-lg border border-rose-700/70 bg-rose-950/45 p-2 text-[10px] text-rose-100"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1 font-semibold text-rose-200">
+                            <AlertCircle className="h-3 w-3 shrink-0 text-rose-400" />
+                            <span>{VIOLATION_TITLES[v.code] ?? 'Blocked'}</span>
+                          </div>
+                          <span
+                            className="rounded bg-rose-950 px-1 py-0 font-mono text-[8.5px] text-rose-300/70"
+                            title={v.code}
+                          >
+                            {v.code}
+                          </span>
+                        </div>
+                        <p className="mt-1 leading-snug text-rose-100/90">{v.message}</p>
+                        {v.details && (
+                          <details className="mt-1">
+                            <summary className="cursor-pointer text-[9.5px] text-rose-300/80 hover:text-rose-200">
+                              Show per-drone breakdown
+                            </summary>
+                            <p className="mt-0.5 font-mono text-[9px] leading-snug text-rose-200/80">
+                              {v.details}
+                            </p>
+                          </details>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {tips.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+                      <Lightbulb className="h-3 w-3 text-sky-400" />
+                      <span>Efficiency Tips</span>
+                    </div>
+                    {tips.map((w, i) => (
+                      <div
+                        key={`w-${i}`}
+                        className="rounded-lg border border-sky-700/60 bg-sky-950/35 p-2 text-[10px] text-sky-100"
+                      >
+                        <div className="flex items-center gap-1 font-semibold text-sky-200">
+                          <Lightbulb className="h-3 w-3 shrink-0 text-sky-400" />
+                          <span>
+                            {w.tid}: Swap {w.assignedDroneName} → {w.betterDroneName}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 leading-snug text-sky-100/85">{w.reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Tab: Conflict Resolution Log */}
+        {activeTab === 'conflicts' && (
+          <section className="space-y-2 rounded-xl border border-white/10 bg-slate-900/60 p-3">
+            {conflicts.length === 0 ? (
+              <p className="text-[11px] text-slate-400">No inter-drone conflicts detected.</p>
+            ) : (
+              conflicts.map((c) => (
+                <div
+                  key={c.id}
+                  className="rounded-lg border border-white/10 bg-slate-950/70 p-2 text-[10px]"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono font-semibold text-slate-200">
+                      t={c.tick} ({c.x},{c.y}) • {c.type}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0 text-[9px] font-bold ${
+                        c.resolved
+                          ? 'bg-emerald-900/70 text-emerald-300'
+                          : 'bg-rose-900/70 text-rose-300'
+                      }`}
+                    >
+                      {c.resolved ? 'RESOLVED' : 'UNRESOLVED'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-slate-300">
+                    {c.droneA} vs {c.droneB}
+                  </div>
+                  <div className="mt-0.5 text-slate-400">{c.resolution}</div>
+                </div>
+              ))
+            )}
+          </section>
+        )}
+      </div>
     </aside>
   );
 }

@@ -1,21 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Crosshair,
-  Eraser,
-  MapPin,
-  Maximize2,
-  Minimize2,
-  Paintbrush,
-  Pause,
-  Play,
-  RotateCcw,
-} from 'lucide-react';
+import { AlertTriangle, Battery, Crosshair, Layers, Package, Plane, X } from 'lucide-react';
 import { Coord, Drone, GridCell, PlanResult, Region, Task, TaskStatus } from '../types';
 import { GRID_HEIGHT, GRID_WIDTH } from '../engine/constants';
 
-export type BrushMode = 'PAINT_REGION' | 'SET_DEPOT' | 'PICK_TASK' | 'ERASE';
+export type BrushMode = 'SELECT' | 'PAINT_REGION' | 'SET_DEPOT' | 'PICK_TASK' | 'ERASE';
 export type RouteOverlayMode = 'Optimized' | 'Baseline' | 'Both' | 'Manual';
+
+export type FocusedEntity =
+  | { type: 'drone'; id: string }
+  | { type: 'task'; id: string }
+  | null;
 
 interface GridCanvasProps {
   grid: GridCell[][];
@@ -27,30 +21,21 @@ interface GridCanvasProps {
   brushMode: BrushMode;
   pickingTaskId: string | null;
   overlayMode: RouteOverlayMode;
-  hasManualPlan: boolean;
   optimizedPlan: PlanResult | null;
   baselinePlan: PlanResult | null;
   manualPlan: PlanResult | null;
   activePlan: PlanResult | null;
   taskStatuses: Map<string, TaskStatus>;
   currentTick: number;
-  makespan: number;
-  isPlaying: boolean;
-  playbackSpeed: 1 | 2 | 4;
+  minDroneAltitude: number;
   toast: string | null;
-  isGridFullscreen: boolean;
-  onToggleGridFullscreen: () => void;
-  onBrushModeChange: (mode: BrushMode) => void;
-  onOverlayModeChange: (mode: RouteOverlayMode) => void;
+  focusedEntity: FocusedEntity;
+  onFocusChange: (entity: FocusedEntity) => void;
   onCellAction: (x: number, y: number) => void;
-  onPlayPause: () => void;
-  onResetPlayback: () => void;
-  onSpeedChange: (speed: 1 | 2 | 4) => void;
-  onTickChange: (tick: number) => void;
 }
 
 const PRIORITY_COLORS: Record<number, string> = {
-  5: '#ef4444',
+  5: '#f43f5e',
   4: '#f97316',
   3: '#eab308',
   2: '#38bdf8',
@@ -63,39 +48,36 @@ export function GridCanvas({
   drones,
   tasks,
   depot,
-  selectedRegionId,
   brushMode,
-  pickingTaskId,
   overlayMode,
-  hasManualPlan,
   optimizedPlan,
   baselinePlan,
   manualPlan,
   activePlan,
   taskStatuses,
   currentTick,
-  makespan,
-  isPlaying,
-  playbackSpeed,
+  minDroneAltitude,
   toast,
-  isGridFullscreen,
-  onToggleGridFullscreen,
-  onBrushModeChange,
-  onOverlayModeChange,
+  focusedEntity,
+  onFocusChange,
   onCellAction,
-  onPlayPause,
-  onResetPlayback,
-  onSpeedChange,
-  onTickChange,
 }: GridCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [hovered, setHovered] = useState<Coord | null>(null);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [isPointerDown, setIsPointerDown] = useState(false);
 
   const regionMap = new Map(regions.map((r) => [r.id, r]));
-  const selectedRegion = regionMap.get(selectedRegionId);
-  const pickingTask = pickingTaskId ? tasks.find((t) => t.id === pickingTaskId) : null;
+
+  // Determine which drone's route is highlighted when an entity is focused
+  const focusedDroneId: string | null = (() => {
+    if (!focusedEntity) return null;
+    if (focusedEntity.type === 'drone') return focusedEntity.id;
+    if (!activePlan) return null;
+    const owner = activePlan.routes.find((r) => r.taskIds.includes(focusedEntity.id));
+    return owner?.droneId ?? null;
+  })();
 
   const getCellFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): Coord | null => {
     const canvas = canvasRef.current;
@@ -114,7 +96,8 @@ export function GridCanvas({
 
     const render = () => {
       const rect = container.getBoundingClientRect();
-      const size = Math.max(200, Math.floor(Math.min(rect.width - 8, rect.height - 8)));
+      // Keep the 50×50 grid crisp & square with generous breathing room inside full viewport
+      const size = Math.max(240, Math.floor(Math.min(rect.width, rect.height) - 24));
       const dpr = window.devicePixelRatio || 1;
       canvas.style.width = `${size}px`;
       canvas.style.height = `${size}px`;
@@ -127,11 +110,11 @@ export function GridCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const cellSize = size / GRID_WIDTH;
 
-      // Background
-      ctx.fillStyle = '#070d1a';
+      // Deep charcoal backdrop
+      ctx.fillStyle = '#070b14';
       ctx.fillRect(0, 0, size, size);
 
-      // Layer 2: Painted regions & NFZ hatch
+      // Layer 1: Painted regions & NFZ hatch
       const rMap = new Map(regions.map((r) => [r.id, r]));
       for (let y = 0; y < GRID_HEIGHT; y++) {
         for (let x = 0; x < GRID_WIDTH; x++) {
@@ -142,25 +125,24 @@ export function GridCanvas({
           const py = y * cellSize;
 
           if (cell.isNoFlyZone) {
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
+            ctx.fillStyle = 'rgba(244, 63, 94, 0.30)';
             ctx.fillRect(px, py, cellSize, cellSize);
-            // Translucent diagonal hatch
-            ctx.strokeStyle = 'rgba(252, 165, 165, 0.45)';
-            ctx.lineWidth = Math.max(0.7, cellSize * 0.09);
+            ctx.strokeStyle = 'rgba(251, 113, 133, 0.45)';
+            ctx.lineWidth = Math.max(0.7, cellSize * 0.08);
             ctx.beginPath();
             ctx.moveTo(px, py + cellSize);
             ctx.lineTo(px + cellSize, py);
             ctx.stroke();
           } else {
             const reg = cell.regionId ? rMap.get(cell.regionId) : undefined;
-            ctx.fillStyle = reg ? `${reg.color}cc` : '#1e293b';
+            ctx.fillStyle = reg ? `${reg.color}b8` : '#1e293b';
             ctx.fillRect(px, py, cellSize, cellSize);
           }
         }
       }
 
-      // Layer 1: Subtle grid lines
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      // Layer 2: Subtle low-contrast gridlines
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.09)';
       ctx.lineWidth = 0.5;
       ctx.beginPath();
       for (let i = 0; i <= GRID_WIDTH; i++) {
@@ -175,23 +157,27 @@ export function GridCanvas({
       }
       ctx.stroke();
 
-      // Layer 3: Route lines (drawn from actual timeline + subSteps so detours always match)
-      const drawRoutes = (plan: PlanResult | null, dashed: boolean, alpha: number) => {
+      // Layer 3: Route lines (dim non-focused routes to 25% opacity)
+      const drawRoutes = (plan: PlanResult | null, dashed: boolean, baseAlpha: number) => {
         if (!plan) return;
         const dMap = new Map(drones.map((d) => [d.id, d]));
         ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.lineWidth = Math.max(1.5, cellSize * 0.18);
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         if (dashed) {
-          ctx.setLineDash([Math.max(3, cellSize * 0.4), Math.max(2, cellSize * 0.25)]);
+          ctx.setLineDash([Math.max(3, cellSize * 0.38), Math.max(2, cellSize * 0.24)]);
         }
 
         for (const r of plan.routes) {
           if (r.timeline.length < 2) continue;
+          const isDimmed = focusedDroneId !== null && r.droneId !== focusedDroneId;
+          ctx.globalAlpha = isDimmed ? baseAlpha * 0.25 : baseAlpha;
+          ctx.lineWidth =
+            focusedDroneId === r.droneId
+              ? Math.max(2.6, cellSize * 0.28)
+              : Math.max(1.5, cellSize * 0.16);
           const d = dMap.get(r.droneId);
-          ctx.strokeStyle = d?.color ?? '#38bdf8';
+          ctx.strokeStyle = d?.color ?? '#2dd4bf';
           ctx.beginPath();
           ctx.moveTo((r.timeline[0].x + 0.5) * cellSize, (r.timeline[0].y + 0.5) * cellSize);
           for (let i = 1; i < r.timeline.length; i++) {
@@ -210,12 +196,12 @@ export function GridCanvas({
       };
 
       if (overlayMode === 'Optimized') {
-        drawRoutes(optimizedPlan, true, 0.85);
+        drawRoutes(optimizedPlan, true, 0.88);
       } else if (overlayMode === 'Baseline') {
-        drawRoutes(baselinePlan, true, 0.8);
+        drawRoutes(baselinePlan, true, 0.82);
       } else if (overlayMode === 'Both') {
-        drawRoutes(baselinePlan, true, 0.4);
-        drawRoutes(optimizedPlan, false, 0.85);
+        drawRoutes(baselinePlan, true, 0.38);
+        drawRoutes(optimizedPlan, false, 0.9);
       } else if (overlayMode === 'Manual') {
         drawRoutes(manualPlan, true, 0.9);
       }
@@ -223,16 +209,16 @@ export function GridCanvas({
       // Layer 4: Depot icon (D)
       const dx = (depot.x + 0.5) * cellSize;
       const dy = (depot.y + 0.5) * cellSize;
-      const depotR = Math.max(5.5, cellSize * 0.72);
+      const depotR = Math.max(6, cellSize * 0.68);
       ctx.fillStyle = '#0f172a';
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = '#2dd4bf';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(dx, dy, depotR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = `bold ${Math.max(8, cellSize * 0.85)}px ui-monospace, monospace`;
+      ctx.fillStyle = '#2dd4bf';
+      ctx.font = `bold ${Math.max(8, cellSize * 0.78)}px ui-monospace, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('D', dx, dy + 0.5);
@@ -242,9 +228,25 @@ export function GridCanvas({
         const tx = (t.destX + 0.5) * cellSize;
         const ty = (t.destY + 0.5) * cellSize;
         const status = taskStatuses.get(t.id) ?? 'PENDING';
-        const r = Math.max(4.5, cellSize * 0.52);
+        const isFocusedTask = focusedEntity?.type === 'task' && focusedEntity.id === t.id;
+        const r = Math.max(5, cellSize * (isFocusedTask ? 0.62 : 0.48));
 
-        ctx.fillStyle = status === 'COMPLETED' ? '#064e3b' : status === 'FAILED' ? '#4c0519' : '#0f172a';
+        ctx.save();
+        if (focusedEntity && !isFocusedTask && focusedDroneId) {
+          const ownerRoute = activePlan?.routes.find((rt) => rt.taskIds.includes(t.id));
+          if (ownerRoute?.droneId !== focusedDroneId) ctx.globalAlpha = 0.35;
+        }
+
+        if (isFocusedTask) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(tx, ty, r + 3.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle =
+          status === 'COMPLETED' ? '#064e3b' : status === 'FAILED' ? '#4c0519' : '#0f172a';
         ctx.strokeStyle =
           status === 'COMPLETED'
             ? '#34d399'
@@ -257,8 +259,7 @@ export function GridCanvas({
         ctx.fill();
         ctx.stroke();
 
-        // Status overlay icon or TID label
-        ctx.font = `bold ${Math.max(7, cellSize * 0.62)}px ui-sans-serif, sans-serif`;
+        ctx.font = `bold ${Math.max(7.5, cellSize * 0.56)}px ui-sans-serif, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         if (status === 'FAILED') {
@@ -267,21 +268,24 @@ export function GridCanvas({
         } else if (status === 'COMPLETED') {
           ctx.fillStyle = '#34d399';
           ctx.fillText('✓', tx, ty + 0.5);
-        } else {
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillText(t.tid, tx, ty - r - Math.max(4, cellSize * 0.45));
         }
 
-        if (status === 'FAILED' || status === 'COMPLETED') {
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillText(t.tid, tx, ty - r - Math.max(4, cellSize * 0.45));
-        }
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(t.tid, tx, ty - r - Math.max(4.5, cellSize * 0.42));
+        ctx.restore();
       }
 
-      // Layer 6: Animated drone markers (radial fan-out when multiple share a cell)
+      // Layer 6: Animated drone markers (radial fan-out when co-located)
       if (activePlan) {
         const dMap = new Map(drones.map((d) => [d.id, d]));
-        const cellGroups = new Map<string, Array<{ r: typeof activePlan.routes[number]; d: Drone; frame: typeof activePlan.routes[number]['timeline'][number] }>>();
+        const cellGroups = new Map<
+          string,
+          Array<{
+            r: (typeof activePlan.routes)[number];
+            d: Drone;
+            frame: (typeof activePlan.routes)[number]['timeline'][number];
+          }>
+        >();
         for (const r of activePlan.routes) {
           const d = dMap.get(r.droneId);
           if (!d || r.timeline.length === 0) continue;
@@ -299,13 +303,25 @@ export function GridCanvas({
             let y = (frame.y + 0.5) * cellSize;
             if (count > 1) {
               const angle = (idx / count) * Math.PI * 2 - Math.PI / 2;
-              const offset = Math.max(4, cellSize * 0.42);
+              const offset = Math.max(5, cellSize * 0.44);
               x += Math.cos(angle) * offset;
               y += Math.sin(angle) * offset;
             }
-            const markerR = Math.max(5.5, cellSize * 0.6);
+            const isFocusedDrone = focusedDroneId === d.id;
+            const isDimmed = focusedDroneId !== null && !isFocusedDrone;
+            const markerR = Math.max(6, cellSize * (isFocusedDrone ? 0.68 : 0.56));
 
-            // Conflict / Hover / Stranded pulse ring
+            ctx.save();
+            if (isDimmed) ctx.globalAlpha = 0.3;
+
+            if (isFocusedDrone) {
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(x, y, markerR + 4.5, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+
             if (
               frame.action === 'WAIT_CONFLICT' ||
               frame.action === 'SERVICING' ||
@@ -319,17 +335,15 @@ export function GridCanvas({
                   : '#34d399';
               ctx.lineWidth = 2;
               ctx.beginPath();
-              ctx.arc(x, y, markerR + 3.5, 0, Math.PI * 2);
+              ctx.arc(x, y, markerR + 3, 0, Math.PI * 2);
               ctx.stroke();
             }
 
-            // Drone body
             ctx.fillStyle = d.color;
             ctx.beginPath();
             ctx.arc(x, y, markerR, 0, Math.PI * 2);
             ctx.fill();
 
-            // Battery ring
             const batPct = Math.max(0, Math.min(1, frame.batteryRemaining / Math.max(1, d.maxBattery)));
             ctx.strokeStyle = batPct > 0.3 ? '#f8fafc' : '#ef4444';
             ctx.lineWidth = 2;
@@ -337,19 +351,19 @@ export function GridCanvas({
             ctx.arc(x, y, markerR + 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * batPct);
             ctx.stroke();
 
-            // Name tag
             ctx.fillStyle = '#0f172a';
-            ctx.font = `bold ${Math.max(7, cellSize * 0.55)}px ui-monospace, monospace`;
+            ctx.font = `bold ${Math.max(7.5, cellSize * 0.52)}px ui-monospace, monospace`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(d.name.slice(0, 1), x, y + 0.5);
+            ctx.restore();
           });
         }
       }
 
-      // Hover highlight
+      // Hover cell outline
       if (hovered) {
-        ctx.strokeStyle = '#38bdf8';
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.9)';
         ctx.lineWidth = 1.5;
         ctx.strokeRect(hovered.x * cellSize, hovered.y * cellSize, cellSize, cellSize);
       }
@@ -373,7 +387,30 @@ export function GridCanvas({
     taskStatuses,
     currentTick,
     hovered,
+    focusedEntity,
+    focusedDroneId,
   ]);
+
+  const handleSelectAtCell = (x: number, y: number) => {
+    // Check drones at currentTick first
+    if (activePlan) {
+      for (const r of activePlan.routes) {
+        const frame = r.timeline[Math.min(currentTick, Math.max(0, r.timeline.length - 1))];
+        if (frame && frame.x === x && frame.y === y) {
+          onFocusChange({ type: 'drone', id: r.droneId });
+          return;
+        }
+      }
+    }
+    // Then check tasks at cell
+    const hitTask = tasks.find((t) => t.destX === x && t.destY === y);
+    if (hitTask) {
+      onFocusChange({ type: 'task', id: hitTask.id });
+      return;
+    }
+    // Empty canvas clears focus
+    onFocusChange(null);
+  };
 
   const hoveredCell = hovered ? grid[hovered.y]?.[hovered.x] : null;
   const hoveredRegionName = hoveredCell?.isNoFlyZone
@@ -381,7 +418,6 @@ export function GridCanvas({
     : hoveredCell?.regionId
     ? regionMap.get(hoveredCell.regionId)?.name ?? 'Custom'
     : 'Ground';
-
   const hoveredTasks = hovered
     ? tasks.filter((t) => t.destX === hovered.x && t.destY === hovered.y)
     : [];
@@ -392,286 +428,211 @@ export function GridCanvas({
     }))
     .filter((entry) => Boolean(entry.violation));
 
-  const failedDroneIds = new Set(
-    (activePlan?.violations ?? [])
-      .filter(
-        (v) =>
-          v.code === 'BATTERY_CONFLICT_UNRESOLVED' ||
-          v.code === 'RETURN_PATH_BLOCKED' ||
-          v.code === 'RANGE_EXCEEDED'
-      )
-      .map((v) => v.droneId)
-      .filter((id): id is string => Boolean(id))
-  );
-
-  // Active conflict toast at currentTick
   const tickConflicts = activePlan?.conflicts.filter((c) => c.tick === currentTick) ?? [];
 
+  // Focused inspector data
+  const focusedDrone =
+    focusedEntity?.type === 'drone' ? drones.find((d) => d.id === focusedEntity.id) : null;
+  const focusedDroneRoute = focusedDrone
+    ? activePlan?.routes.find((r) => r.droneId === focusedDrone.id)
+    : null;
+  const focusedDroneFrame = focusedDroneRoute
+    ? focusedDroneRoute.timeline[
+        Math.min(currentTick, Math.max(0, focusedDroneRoute.timeline.length - 1))
+      ]
+    : null;
+
+  const focusedTask =
+    focusedEntity?.type === 'task' ? tasks.find((t) => t.id === focusedEntity.id) : null;
+  const focusedTaskStatus = focusedTask ? taskStatuses.get(focusedTask.id) ?? 'PENDING' : 'PENDING';
+  const focusedTaskViolation = focusedTask
+    ? activePlan?.violations.find((v) => v.taskId === focusedTask.id)
+    : undefined;
+
   return (
-    <main className="flex h-full flex-col overflow-hidden bg-slate-950">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            onClick={() => onBrushModeChange('PAINT_REGION')}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              brushMode === 'PAINT_REGION'
-                ? 'bg-sky-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Paintbrush className="h-3.5 w-3.5" />
-            Paint: {selectedRegion?.name ?? 'Region'}
-          </button>
-          <button
-            onClick={() => onBrushModeChange('SET_DEPOT')}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              brushMode === 'SET_DEPOT'
-                ? 'bg-sky-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <MapPin className="h-3.5 w-3.5" /> Set Start Depot
-          </button>
-          <button
-            disabled={!pickingTask}
-            title={
-              pickingTask
-                ? `Click a cell on the grid to place ${pickingTask.tid}`
-                : "Click a task's crosshair icon in the Tasks table first"
-            }
-            onClick={() => onBrushModeChange('PICK_TASK')}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
-              brushMode === 'PICK_TASK' && pickingTask
-                ? 'bg-amber-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-            {pickingTask ? `Pick Dest: ${pickingTask.tid}` : 'Pick Task Dest'}
-          </button>
-          <button
-            onClick={() => onBrushModeChange('ERASE')}
-            className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-              brushMode === 'ERASE'
-                ? 'bg-slate-600 text-white'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <Eraser className="h-3.5 w-3.5" /> Erase
-          </button>
-        </div>
+    <div
+      ref={containerRef}
+      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-slate-950"
+    >
+      <canvas
+        ref={canvasRef}
+        onMouseDown={(e) => {
+          const cell = getCellFromEvent(e);
+          if (!cell) return;
+          if (brushMode === 'SELECT') {
+            handleSelectAtCell(cell.x, cell.y);
+            return;
+          }
+          setIsPointerDown(true);
+          onCellAction(cell.x, cell.y);
+        }}
+        onMouseMove={(e) => {
+          const cell = getCellFromEvent(e);
+          setHovered(cell);
+          setCursorPos({ x: e.clientX, y: e.clientY });
+          if (isPointerDown && cell && (brushMode === 'PAINT_REGION' || brushMode === 'ERASE')) {
+            onCellAction(cell.x, cell.y);
+          }
+        }}
+        onMouseUp={() => setIsPointerDown(false)}
+        onMouseLeave={() => {
+          setIsPointerDown(false);
+          setHovered(null);
+          setCursorPos(null);
+        }}
+        className={`rounded-lg border border-white/10 shadow-2xl ${
+          brushMode === 'SELECT' ? 'cursor-pointer' : 'cursor-crosshair'
+        }`}
+      />
 
-        {/* Right controls: hover tooltip + fullscreen toggle */}
-        <div className="flex items-center gap-1.5">
-          <div className="max-w-[360px] truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-            {hovered && hoveredCell ? (
-              hoveredViolations.length > 0 ? (
-                <span
-                  className="text-rose-300"
-                  title={hoveredViolations
-                    .map((ev) => `${ev.task.tid}: ${ev.violation?.message ?? ''}`)
-                    .join('\n')}
-                >
-                  ({hovered.x}, {hovered.y}) |{' '}
-                  {hoveredViolations.map((ev) => `${ev.task.tid}:${ev.violation?.code}`).join(', ')}
-                </span>
-              ) : (
-                <span>
-                  ({hovered.x}, {hovered.y}) | {hoveredRegionName} | Alt: {hoveredCell.altitude}m
-                  {hoveredCell.isNoFlyZone ? ' | NFZ' : ''}
-                  {hoveredTasks.length > 0 ? ` | ${hoveredTasks.map((t) => t.tid).join(', ')}` : ''}
-                </span>
-              )
-            ) : (
-              <span className="text-slate-500">50×50 Grid — hover to inspect</span>
-            )}
+      {/* Cursor-Following Floating Glass Tooltip */}
+      {hovered && hoveredCell && cursorPos && (
+        <div
+          className="pointer-events-none fixed z-30 rounded-lg border border-white/15 bg-slate-950/85 px-2.5 py-1.5 font-mono text-[10px] text-slate-200 shadow-2xl backdrop-blur-md"
+          style={{
+            left: Math.min(window.innerWidth - 220, cursorPos.x + 14),
+            top: Math.max(12, cursorPos.y - 54),
+          }}
+        >
+          <div className="flex items-center gap-1.5 font-semibold text-white">
+            <span>
+              ({hovered.x}, {hovered.y})
+            </span>
+            <span className="text-slate-500">|</span>
+            <span className={hoveredCell.isNoFlyZone ? 'text-rose-400' : 'text-teal-300'}>
+              {hoveredRegionName}
+            </span>
           </div>
-          <button
-            onClick={onToggleGridFullscreen}
-            title={isGridFullscreen ? 'Exit Fullscreen Grid (Esc)' : 'Fullscreen Grid View'}
-            aria-label={isGridFullscreen ? 'Exit Fullscreen Grid' : 'Fullscreen Grid View'}
-            className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] font-medium transition ${
-              isGridFullscreen
-                ? 'border-sky-500/60 bg-sky-600/30 text-sky-200 hover:bg-sky-600/40'
-                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
-            }`}
-          >
-            {isGridFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </button>
+          <div className="text-slate-300">
+            Elev: {hoveredCell.altitude}m AGL
+            {minDroneAltitude > 0 ? ` | Floor: ${minDroneAltitude}m` : ''}
+          </div>
+          {hoveredViolations.length > 0 && (
+            <div className="mt-0.5 text-rose-300">
+              {hoveredViolations.map((ev) => `${ev.task.tid}: ${ev.violation?.code}`).join(', ')}
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
-      {/* Inline Toast */}
+      {/* Floating Toast (top center, below pills) */}
       {(toast || tickConflicts.length > 0) && (
-        <div className="flex items-center gap-2 border-b border-amber-800/60 bg-amber-950/60 px-3 py-1 text-[11px] text-amber-200">
+        <div className="pointer-events-none fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/35 bg-slate-950/80 px-3.5 py-1.5 text-[11px] text-amber-200 shadow-2xl backdrop-blur-md">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-          <span>
+          <span className="max-w-[420px] truncate">
             {toast ??
-              `Tick ${currentTick}: ${tickConflicts[0].type} (${tickConflicts[0].droneA} vs ${tickConflicts[0].droneB}) — ${tickConflicts[0].resolution}`}
+              `Tick ${currentTick}: ${tickConflicts[0].type} (${tickConflicts[0].droneA} vs ${tickConflicts[0].droneB})`}
           </span>
         </div>
       )}
 
-      {/* Canvas Container */}
-      <div
-        ref={containerRef}
-        className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1"
-      >
-        <canvas
-          ref={canvasRef}
-          onMouseDown={(e) => {
-            setIsPointerDown(true);
-            const cell = getCellFromEvent(e);
-            if (cell) onCellAction(cell.x, cell.y);
-          }}
-          onMouseMove={(e) => {
-            const cell = getCellFromEvent(e);
-            setHovered(cell);
-            if (isPointerDown && cell && (brushMode === 'PAINT_REGION' || brushMode === 'ERASE')) {
-              onCellAction(cell.x, cell.y);
-            }
-          }}
-          onMouseUp={() => setIsPointerDown(false)}
-          onMouseLeave={() => {
-            setIsPointerDown(false);
-            setHovered(null);
-          }}
-          className="cursor-crosshair rounded border border-slate-800 shadow-lg"
-        />
-      </div>
-
-      {/* Bottom Playback Bar */}
-      <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 bg-slate-900/90 px-3 py-1.5 text-xs">
-        <div className="flex items-center gap-1">
-          <button
-            onClick={onPlayPause}
-            className="flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
-          >
-            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {isPlaying ? 'Pause' : 'Play'}
-          </button>
-          <button
-            onClick={onResetPlayback}
-            title="Reset to tick 0"
-            className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-          <div className="ml-1 flex overflow-hidden rounded border border-slate-700 text-[10px]">
-            {([1, 2, 4] as const).map((sp) => (
-              <button
-                key={sp}
-                onClick={() => onSpeedChange(sp)}
-                className={`px-1.5 py-0.5 font-mono ${
-                  playbackSpeed === sp
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-900 text-slate-400 hover:text-white'
-                }`}
-              >
-                {sp}x
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex min-w-[140px] flex-1 items-center gap-2">
-          <span className="font-mono text-[10px] text-slate-400">
-            t={currentTick}/{makespan}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0, makespan)}
-            value={Math.min(currentTick, makespan)}
-            onChange={(e) => onTickChange(Number(e.target.value))}
-            className="h-1.5 flex-1 cursor-pointer accent-sky-500"
-          />
-        </div>
-
-        <div className="flex overflow-hidden rounded border border-slate-700 text-[10px]">
-          {(['Optimized', 'Baseline', 'Both', ...(hasManualPlan ? ['Manual'] : [])] as RouteOverlayMode[]).map(
-            (mode) => (
-              <button
-                key={mode}
-                onClick={() => onOverlayModeChange(mode)}
-                className={`px-2 py-0.5 font-medium ${
-                  overlayMode === mode
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-900 text-slate-400 hover:text-white'
-                }`}
-              >
-                {mode}
-              </button>
-            )
-          )}
-        </div>
-      </div>
-
-      {/* Live Telemetry Strip */}
-      <div className="flex flex-wrap gap-1.5 border-t border-slate-800 bg-slate-950 px-3 py-1.5">
-        {drones.map((d) => {
-          const route = activePlan?.routes.find((r) => r.droneId === d.id);
-          const frame = route?.timeline[Math.min(currentTick, Math.max(0, (route?.timeline.length ?? 1) - 1))];
-          const batRemaining = frame ? frame.batteryRemaining : d.battery;
-          const batPct = Math.max(0, Math.min(100, (batRemaining / Math.max(1, d.maxBattery)) * 100));
-
-          let statusLabel = 'IDLE';
-          let statusColor = 'text-slate-400';
-          if (frame) {
-            if (frame.action === 'SERVICING') {
-              statusLabel = 'SERVICING';
-              statusColor = 'text-emerald-400';
-            } else if (frame.action === 'WAIT_CONFLICT') {
-              statusLabel = 'WAITING - CONFLICT';
-              statusColor = 'text-amber-400';
-            } else if (frame.action === 'MOVE') {
-              statusLabel = frame.taskId ? 'EN ROUTE' : 'RETURNING';
-              statusColor = 'text-sky-400';
-            } else if (frame.action === 'STRANDED') {
-              statusLabel = 'FAILED';
-              statusColor = 'text-rose-400';
-            } else {
-              statusLabel = 'IDLE';
-              statusColor = 'text-slate-400';
-            }
-          }
-          if (batRemaining < 0 || failedDroneIds.has(d.id)) {
-            statusLabel = 'FAILED';
-            statusColor = 'text-rose-400';
-          }
-
-          return (
-            <div
-              key={d.id}
-              className="flex min-w-[165px] flex-1 items-center gap-2 rounded border border-slate-800 bg-slate-900/70 px-2 py-1 text-[10px]"
+      {/* Click-to-Focus Floating Inspector Card */}
+      {focusedDrone && (
+        <div className="fixed bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-white">
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: focusedDrone.color }}
+              />
+              <Plane className="h-3.5 w-3.5 text-teal-300" />
+              <span>{focusedDrone.name}</span>
+            </div>
+            <button
+              onClick={() => onFocusChange(null)}
+              className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
             >
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: d.color }} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-semibold text-slate-200">{d.name}</span>
-                  <span className={`font-mono text-[9px] font-bold ${statusColor}`}>{statusLabel}</span>
-                </div>
-                <div className="mt-0.5 flex items-center gap-1.5">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {(() => {
+            const bat = focusedDroneFrame
+              ? Math.max(0, focusedDroneFrame.batteryRemaining)
+              : focusedDrone.battery;
+            const pct = Math.max(
+              0,
+              Math.min(100, (bat / Math.max(1, focusedDrone.maxBattery)) * 100)
+            );
+            const eta = focusedDroneRoute
+              ? Math.max(0, focusedDroneRoute.finishTick - currentTick)
+              : 0;
+            return (
+              <div className="mt-2.5 space-y-1.5 text-[10.5px]">
+                <div className="flex items-center gap-2">
+                  <Battery className="h-3.5 w-3.5 text-slate-400" />
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
                     <div
-                      className={`h-full transition-all ${
-                        batPct > 40 ? 'bg-emerald-500' : batPct > 20 ? 'bg-amber-500' : 'bg-rose-500'
+                      className={`h-full ${
+                        pct > 40 ? 'bg-emerald-400' : pct > 20 ? 'bg-amber-400' : 'bg-rose-400'
                       }`}
-                      style={{ width: `${batPct}%` }}
+                      style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <span className="font-mono text-[9px] text-slate-400">{Math.round(batPct)}%</span>
+                  <span className="font-mono text-slate-200">{Math.round(pct)}%</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-slate-400">
+                  <span>
+                    Payload: <strong className="text-slate-200">{focusedDrone.payload}kg</strong>
+                  </span>
+                  <span>
+                    Peak Alt:{' '}
+                    <strong className="text-slate-200">{focusedDrone.peakAltitude}m</strong>
+                  </span>
+                  <span>
+                    Speed: <strong className="text-slate-200">{focusedDrone.speed} c/t</strong>
+                  </span>
+                  <span>
+                    ETA: <strong className="text-teal-300">{eta} ticks</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 pt-0.5 text-[10px] text-slate-400">
+                  <Layers className="h-3 w-3" />
+                  <span>{focusedDrone.sensors.join(', ') || 'No sensors'}</span>
                 </div>
               </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {focusedTask && (
+        <div className="fixed bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-white">
+              <Package className="h-3.5 w-3.5 text-amber-300" />
+              <span>Task {focusedTask.tid}</span>
+              <span className="rounded bg-white/10 px-1.5 py-0 font-mono text-[9.5px] text-slate-300">
+                P{focusedTask.priority}
+              </span>
             </div>
-          );
-        })}
-      </div>
-    </main>
+            <button
+              onClick={() => onFocusChange(null)}
+              className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-1 text-[10.5px] text-slate-400">
+            <span>
+              Status: <strong className="text-slate-100">{focusedTaskStatus}</strong>
+            </span>
+            <span>
+              Weight: <strong className="text-slate-200">{focusedTask.weight}kg</strong>
+            </span>
+            <span>
+              Sensor: <strong className="text-slate-200">{focusedTask.requiredSensor}</strong>
+            </span>
+            <span className="flex items-center gap-0.5">
+              <Crosshair className="h-3 w-3" /> ({focusedTask.destX},{focusedTask.destY})
+            </span>
+          </div>
+          {focusedTaskViolation && (
+            <p className="mt-1.5 rounded bg-rose-950/60 p-1.5 text-[10px] text-rose-200">
+              {focusedTaskViolation.message}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
