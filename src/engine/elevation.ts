@@ -27,7 +27,7 @@ const SAMPLE_DIM = 10; // 10×10 = 100 points in a single HTTP request
 const COORD_PAIR_RE = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
 
 /**
- * Fast, free, zero-key type-ahead location autocomplete powered by Photon (OpenStreetMap).
+ * Fast, free, zero-key type-ahead location autocomplete powered by OpenStreetMap Nominatim.
  */
 export async function searchLocations(
   query: string,
@@ -39,42 +39,29 @@ export async function searchLocations(
   }
 
   try {
-    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&limit=5`;
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(trimmed)}`;
     const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
     if (!res.ok) return [];
-    const data = (await res.json()) as {
-      features?: Array<{
-        geometry?: { coordinates?: [number, number] };
-        properties?: {
-          name?: string;
-          city?: string;
-          county?: string;
-          state?: string;
-          country?: string;
-        };
-      }>;
-    };
-    if (!Array.isArray(data.features)) return [];
+    const data = (await res.json()) as Array<{
+      lat: string;
+      lon: string;
+      display_name: string;
+    }>;
+    if (!Array.isArray(data)) return [];
 
     const suggestions: LocationSuggestion[] = [];
-    for (const f of data.features) {
-      const coords = f.geometry?.coordinates;
-      if (!coords || coords.length < 2) continue;
-      const [lng, lat] = coords;
+    for (const item of data) {
+      const lat = Number(item.lat);
+      const lng = Number(item.lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
 
-      const p = f.properties ?? {};
-      const label = p.name || p.city || p.county || p.state || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-      const parts = [p.city, p.county, p.state, p.country].filter(
-        (part, idx, arr): part is string =>
-          Boolean(part) && part !== label && arr.indexOf(part) === idx
-      );
-      suggestions.push({
-        label,
-        sublabel: parts.join(', ') || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
-        lat,
-        lng,
-      });
+      const parts = (item.display_name || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const label = parts[0] || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      const sublabel = parts.slice(1).join(', ') || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      suggestions.push({ label, sublabel, lat, lng });
     }
     return suggestions;
   } catch (err) {

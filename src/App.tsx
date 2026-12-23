@@ -235,7 +235,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [brushMode]);
 
-  // Debounced Photon autocomplete search — only triggers after >= 2 chars typed
+  // Debounced Nominatim autocomplete search — only triggers after >= 2 chars typed
   useEffect(() => {
     if (suppressSearchRef.current) {
       suppressSearchRef.current = false;
@@ -256,7 +256,7 @@ export default function App() {
         setShowSuggestions(results.length > 0);
         setHighlightedIdx(-1);
       }
-    }, 300);
+    }, 400);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
