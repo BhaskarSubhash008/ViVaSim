@@ -1,6 +1,7 @@
-import { Coord, Drone, DroneRoutePlan, GridCell, Task, TimelineFrame } from '../types';
+import { Coord, Drone, DroneRoutePlan, GridCell, Task, TimelineFrame, WindSettings } from '../types';
 import { HOVER_ENERGY_FACTOR } from './constants';
 import { cellStepCost, PathCache } from './pathfinding';
+import { windEnergyMultiplier } from './wind';
 
 export interface RouteBuildInput {
   drone: Drone;
@@ -20,7 +21,8 @@ export function buildDroneTimeline(
   cache: PathCache,
   input: RouteBuildInput,
   taskMap: Map<string, Task>,
-  depot: Coord
+  depot: Coord,
+  wind?: WindSettings
 ): DroneRoutePlan {
   const { drone, taskIds, startPos, initialBattery } = input;
   const hoverDrain = HOVER_ENERGY_FACTOR * drone.consumptionRate;
@@ -63,7 +65,10 @@ export function buildDroneTimeline(
         distBudget -= 1;
         const prev = legCells[cellIdx];
         const next = legCells[cellIdx + 1];
-        const stepEnergy = cellStepCost(grid[prev.y][prev.x], grid[next.y][next.x]) * drone.consumptionRate;
+        const stepEnergy =
+          cellStepCost(grid[prev.y][prev.x], grid[next.y][next.x]) *
+          drone.consumptionRate *
+          windEnergyMultiplier(prev, next, wind);
         batteryRemaining -= stepEnergy;
         totalEnergy += stepEnergy;
         totalDistance += 1;

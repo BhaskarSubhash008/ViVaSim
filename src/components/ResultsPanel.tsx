@@ -11,11 +11,13 @@ import {
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  Wind,
   X,
   Zap,
 } from 'lucide-react';
-import { ObjectiveWeights, PlanResult, ViolationCode } from '../types';
+import { ObjectiveWeights, PlanResult, ViolationCode, WindSettings } from '../types';
 import { OPTIMIZATION_PRESETS, OptimizationPresetId } from '../engine/constants';
+import { windDirectionLabel } from '../engine/wind';
 import { RouteOverlayMode } from './GridCanvas';
 
 interface ResultsPanelProps {
@@ -27,10 +29,12 @@ interface ResultsPanelProps {
   weights: ObjectiveWeights;
   minSafetyDistance: number;
   minDroneAltitude: number;
+  wind: WindSettings;
   canLiveReplan: boolean;
   onWeightsChange: (weights: ObjectiveWeights) => void;
   onMinSafetyDistanceChange: (val: number) => void;
   onMinDroneAltitudeChange: (val: number) => void;
+  onWindChange: (wind: WindSettings) => void;
   onReplanStart: () => void;
   onReplanLive: () => void;
   onResetPreset: () => void;
@@ -90,10 +94,12 @@ export function ResultsPanel({
   weights,
   minSafetyDistance,
   minDroneAltitude,
+  wind,
   canLiveReplan,
   onWeightsChange,
   onMinSafetyDistanceChange,
   onMinDroneAltitudeChange,
+  onWindChange,
   onReplanStart,
   onReplanLive,
   onResetPreset,
@@ -289,10 +295,10 @@ export function ResultsPanel({
           </p>
         </section>
 
-        {/* Physical Safety Limits */}
+        {/* Physical Safety & Environment Limits */}
         <section className="space-y-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
-            Physical Safety Limits
+            Physical Safety &amp; Environment
           </div>
 
           <div className="space-y-1">
@@ -333,6 +339,46 @@ export function ResultsPanel({
               onChange={(e) => onMinSafetyDistanceChange(Number(e.target.value))}
               className="h-1.5 w-full cursor-pointer accent-amber-400"
             />
+          </div>
+
+          {/* Safe Manual Wind Speed & Direction */}
+          <div className="space-y-2 border-t border-white/10 pt-2">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5 text-slate-300">
+                <Wind className="h-3.5 w-3.5 text-sky-300" />
+                Wind Speed
+              </span>
+              <span className="font-mono font-semibold text-sky-300">{wind.speed} m/s</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={20}
+              step={1}
+              value={wind.speed}
+              onChange={(e) => onWindChange({ ...wind, speed: Number(e.target.value) })}
+              className="h-1.5 w-full cursor-pointer accent-sky-400"
+            />
+
+            {wind.speed > 0 && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <span className="text-slate-400">From Direction</span>
+                  <span className="font-mono text-slate-200">
+                    {wind.direction}° ({windDirectionLabel(wind.direction)})
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={355}
+                  step={5}
+                  value={wind.direction}
+                  onChange={(e) => onWindChange({ ...wind, direction: Number(e.target.value) })}
+                  className="h-1.5 w-full cursor-pointer accent-sky-400"
+                />
+              </div>
+            )}
           </div>
 
           {/* Hidden Advanced Tuning Accordion (collapsed by default) */}

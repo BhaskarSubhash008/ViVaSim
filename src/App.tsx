@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldBan,
+  Wind,
 } from 'lucide-react';
 import {
   Coord,
@@ -27,6 +28,7 @@ import {
   Region,
   Task,
   TaskStatus,
+  WindSettings,
 } from './types';
 import {
   DEFAULT_MIN_SAFETY_DISTANCE,
@@ -35,6 +37,7 @@ import {
   NFZ_REGION_ID,
 } from './engine/constants';
 import { PathCache } from './engine/pathfinding';
+import { DEFAULT_WIND, windDirectionLabel } from './engine/wind';
 import {
   runGreedyBaseline,
   runManualPlan,
@@ -75,6 +78,7 @@ export default function App() {
   const [weights, setWeights] = useState<ObjectiveWeights>({ ...DEFAULT_WEIGHTS });
   const [minSafetyDistance, setMinSafetyDistance] = useState(DEFAULT_MIN_SAFETY_DISTANCE);
   const [minDroneAltitude, setMinDroneAltitude] = useState<number>(0); // meters AGL
+  const [wind, setWind] = useState<WindSettings>({ ...DEFAULT_WIND });
 
   // Real-world Terrain Loader + Photon autocomplete state
   const [terrainQuery, setTerrainQuery] = useState('');
@@ -133,6 +137,7 @@ export default function App() {
       nextWeights: ObjectiveWeights,
       nextSafetyDist: number,
       nextMinAlt: number = minDroneAltitude,
+      nextWind: WindSettings = wind,
       snapshots?: LiveDroneSnapshot[],
       lockedIds?: Set<string>
     ) => {
@@ -148,6 +153,7 @@ export default function App() {
         weights: nextWeights,
         minSafetyDistance: nextSafetyDist,
         minDroneAltitude: nextMinAlt,
+        wind: nextWind,
         snapshots,
       };
 
@@ -167,12 +173,22 @@ export default function App() {
       setCurrentTick(0);
       setIsPlaying(false);
     },
-    [overlayMode, minDroneAltitude]
+    [overlayMode, minDroneAltitude, wind]
   );
 
   // Auto-run both planners on mount
   useEffect(() => {
-    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude);
+    runPlanners(
+      grid,
+      gridVersion,
+      drones,
+      tasks,
+      depot,
+      weights,
+      minSafetyDistance,
+      minDroneAltitude,
+      wind
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -195,12 +211,13 @@ export default function App() {
         depot,
         weights,
         minSafetyDistance,
-        minDroneAltitude
+        minDroneAltitude,
+        wind
       );
     }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude]);
+  }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude, wind]);
 
   // Global Esc handler: close drawers, autocomplete dropdown, and clear focus
   useEffect(() => {
@@ -218,7 +235,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [brushMode]);
 
-  // Debounced Photon autocomplete search
+  // Debounced Photon autocomplete search — only triggers after >= 2 chars typed
   useEffect(() => {
     if (suppressSearchRef.current) {
       suppressSearchRef.current = false;
@@ -239,7 +256,7 @@ export default function App() {
         setShowSuggestions(results.length > 0);
         setHighlightedIdx(-1);
       }
-    }, 250);
+    }, 300);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
@@ -478,7 +495,17 @@ export default function App() {
     setLockedCompletedIds(new Set());
     setCumulativeTraveled(new Map());
     setPendingLiveEdit(false);
-    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude);
+    runPlanners(
+      grid,
+      gridVersion,
+      drones,
+      tasks,
+      depot,
+      weights,
+      minSafetyDistance,
+      minDroneAltitude,
+      wind
+    );
     showToast('Re-planned from start');
   };
 
@@ -536,6 +563,7 @@ export default function App() {
       weights,
       minSafetyDistance,
       minDroneAltitude,
+      wind,
       snapshots,
       completedIds
     );
@@ -559,6 +587,7 @@ export default function App() {
     setWeights({ ...DEFAULT_WEIGHTS });
     setMinSafetyDistance(DEFAULT_MIN_SAFETY_DISTANCE);
     setMinDroneAltitude(0);
+    setWind({ ...DEFAULT_WIND });
     setSelectedRegionId(NFZ_REGION_ID);
     setBrushMode('SELECT');
     setPickingTaskId(null);
@@ -579,7 +608,8 @@ export default function App() {
       nextDepot,
       DEFAULT_WEIGHTS,
       DEFAULT_MIN_SAFETY_DISTANCE,
-      0
+      0,
+      DEFAULT_WIND
     );
     showToast('Reset to default preset');
   };
@@ -638,48 +668,34 @@ export default function App() {
   const scaleLabel = scaleMeters >= 1000 ? `${(scaleMeters / 1000).toFixed(1)} km` : `${scaleMeters} m`;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
-      {/* Full-Viewport 50×50 Map Canvas */}
-      <GridCanvas
-        grid={grid}
-        regions={regions}
-        drones={drones}
-        tasks={tasks}
-        depot={depot}
-        selectedRegionId={selectedRegionId}
-        brushMode={brushMode}
-        pickingTaskId={pickingTaskId}
-        overlayMode={overlayMode}
-        optimizedPlan={optimizedPlan}
-        baselinePlan={baselinePlan}
-        manualPlan={manualPlan}
-        activePlan={activePlan}
-        taskStatuses={taskStatuses}
-        currentTick={currentTick}
-        minDroneAltitude={minDroneAltitude}
-        toast={toast}
-        focusedEntity={focusedEntity}
-        onFocusChange={setFocusedEntity}
-        onCellAction={handleCellAction}
-      />
-
-      {/* TOP-LEFT FLOATING PILL — Brand + Location Search & Range */}
-      <div className="pointer-events-none fixed left-4 top-4 z-30 flex items-center gap-2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1.5 shadow-2xl backdrop-blur-md">
-          <div className="flex items-center gap-1.5 pr-1">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* ROW 1 — Dedicated Top Header Bar (z-30, never overlaps grid or drawers) */}
+      <header className="z-30 flex shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-slate-950/95 px-3 py-2 backdrop-blur-md">
+        {/* Left: Brand + Location Search + Range */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <Radio className="h-4 w-4 text-teal-400" />
-            <span className="text-xs font-bold tracking-tight text-white">ViVaSim</span>
+            <span className="text-sm font-bold tracking-tight text-white">ViVaSim</span>
           </div>
-          <span className="h-4 w-px bg-white/15" />
-          <form onSubmit={handleLoadTerrain} className="flex items-center gap-1.5">
+          <span className="h-4 w-px shrink-0 bg-white/15" />
+          <form onSubmit={handleLoadTerrain} className="flex min-w-0 items-center gap-1.5">
             <div ref={terrainBoxRef} className="relative">
               <input
                 type="text"
                 value={terrainQuery}
                 onFocus={() => {
-                  if (suggestions.length > 0) setShowSuggestions(true);
+                  if (terrainQuery.trim().length >= 2 && suggestions.length > 0) {
+                    setShowSuggestions(true);
+                  }
                 }}
-                onChange={(e) => setTerrainQuery(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTerrainQuery(val);
+                  if (val.trim().length < 2) {
+                    setSuggestions([]);
+                    setShowSuggestions(false);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (!showSuggestions || suggestions.length === 0) return;
                   if (e.key === 'ArrowDown') {
@@ -694,12 +710,12 @@ export default function App() {
                 }}
                 placeholder="Search location or lat, lng..."
                 autoComplete="off"
-                className="w-40 bg-transparent text-[11.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none sm:w-52"
+                className="w-40 rounded-md border border-white/10 bg-slate-900/90 px-2.5 py-1 text-[11.5px] text-slate-100 placeholder:text-slate-500 focus:border-teal-400/60 focus:outline-none sm:w-52"
               />
-              {showSuggestions && suggestions.length > 0 && (
+              {showSuggestions && terrainQuery.trim().length >= 2 && suggestions.length > 0 && (
                 <ul
                   role="listbox"
-                  className="absolute left-0 top-full z-50 mt-2.5 w-72 overflow-hidden rounded-xl border border-white/15 bg-slate-950/95 shadow-2xl backdrop-blur-md"
+                  className="absolute left-0 top-full z-50 mt-1.5 w-72 overflow-hidden rounded-xl border border-white/15 bg-slate-950/95 shadow-2xl backdrop-blur-md"
                 >
                   {suggestions.map((s, idx) => (
                     <li key={`${s.label}-${s.lat}-${s.lng}-${idx}`}>
@@ -730,349 +746,379 @@ export default function App() {
               value={terrainRangeKm}
               onChange={(e) => setTerrainRangeKm(Number(e.target.value) as 1 | 2 | 5)}
               aria-label="Coverage range"
-              className="rounded-md bg-white/5 px-1.5 py-0.5 text-[10.5px] text-slate-200 focus:outline-none"
+              className="rounded-md border border-white/10 bg-slate-900/90 px-1.5 py-1 text-[10.5px] text-slate-200 focus:outline-none"
             >
-              <option value={1} className="bg-slate-900">1 km</option>
-              <option value={2} className="bg-slate-900">2 km</option>
-              <option value={5} className="bg-slate-900">5 km</option>
+              <option value={1}>1 km</option>
+              <option value={2}>2 km</option>
+              <option value={5}>5 km</option>
             </select>
             <button
               type="submit"
               disabled={isLoadingTerrain || !terrainQuery.trim()}
-              className="flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10.5px] font-medium text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/10 px-2.5 py-1 text-[10.5px] font-medium text-white transition hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
             >
               {isLoadingTerrain && <Loader2 className="h-3 w-3 animate-spin" />}
               Load
             </button>
           </form>
         </div>
-      </div>
 
-      {/* TOP-RIGHT FLOATING PILLS — Status, Re-Plan & Drawer Toggles */}
-      <div className="pointer-events-none fixed right-4 top-4 z-30 flex flex-wrap items-center justify-end gap-2">
-        <div className="pointer-events-auto hidden items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/75 px-3 py-1.5 font-mono text-[10.5px] shadow-2xl backdrop-blur-md lg:flex">
-          <span className="text-slate-400">
-            Coverage: <strong className="text-emerald-400">{coveragePct.toFixed(0)}%</strong>
-          </span>
-          <span className="h-3 w-px bg-white/15" />
-          <span className={conflictCount > 0 ? 'text-amber-300' : 'text-slate-400'}>
-            Conflicts: <strong>{conflictCount}</strong>
-          </span>
-          <span className="h-3 w-px bg-white/15" />
-          <span className="text-slate-400">
-            Runtime: <strong className="text-slate-200">{runtimeMs.toFixed(1)}ms</strong>
-          </span>
-        </div>
-
-        <button
-          onClick={handleReplanStart}
-          className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-teal-500 px-3.5 py-1.5 text-[11.5px] font-semibold text-slate-950 shadow-2xl transition hover:bg-teal-400"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Re-Plan
-        </button>
-
-        <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-slate-950/75 p-1 shadow-2xl backdrop-blur-md">
-          <button
-            onClick={() => openLeftDrawer('drones')}
-            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-              leftDrawerOpen && leftDrawerTab === 'drones'
-                ? 'bg-white/15 text-white'
-                : 'text-slate-300 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Plane className="h-3 w-3" /> Fleet
-          </button>
-          <button
-            onClick={() => openLeftDrawer('tasks')}
-            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-              leftDrawerOpen && leftDrawerTab === 'tasks'
-                ? 'bg-white/15 text-white'
-                : 'text-slate-300 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Package className="h-3 w-3" /> Tasks
-          </button>
-          <button
-            onClick={() => setRightDrawerOpen((v) => !v)}
-            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-              rightDrawerOpen
-                ? 'bg-white/15 text-white'
-                : 'text-slate-300 hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <BarChart3 className="h-3 w-3" /> Analytics
-          </button>
-        </div>
-      </div>
-
-      {/* BOTTOM-LEFT SPATIAL ORIENTATION OVERLAY */}
-      <div className="pointer-events-none fixed bottom-4 left-4 z-20 hidden flex-col gap-1.5 rounded-xl border border-white/10 bg-slate-950/65 px-3 py-2 text-[10px] text-slate-300 shadow-xl backdrop-blur-md md:flex">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1 font-mono font-semibold text-white">
-            <Compass className="h-3.5 w-3.5 text-teal-400" />
-            <span>N</span>
+        {/* Right: Non-wrapping status chips + Re-Plan + Panel Toggles */}
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="hidden items-center gap-1.5 rounded-full border border-white/10 bg-slate-900/80 px-2.5 py-1 font-mono text-[10px] xl:flex">
+            <span className="text-slate-400">
+              Coverage: <strong className="text-emerald-400">{coveragePct.toFixed(0)}%</strong>
+            </span>
+            <span className="h-3 w-px bg-white/15" />
+            <span className={conflictCount > 0 ? 'text-amber-300' : 'text-slate-400'}>
+              Conflicts: <strong>{conflictCount}</strong>
+            </span>
+            <span className="h-3 w-px bg-white/15" />
+            <span className="text-slate-400">
+              Runtime: <strong className="text-slate-200">{runtimeMs.toFixed(1)}ms</strong>
+            </span>
           </div>
-          <div className="flex flex-col items-center">
-            <span className="font-mono text-[9px] text-slate-400">{scaleLabel}</span>
-            <div className="h-1 w-14 rounded-full border-x border-b border-slate-300/80" />
-          </div>
-        </div>
-        <div className="font-mono text-[9.5px] text-slate-400">
-          {loadedLocationLabel}
-          {loadedCoords
-            ? ` · ${loadedCoords.lat.toFixed(3)}, ${loadedCoords.lng.toFixed(3)}`
-            : ` · Depot (${depot.x}, ${depot.y})`}
-          {minDroneAltitude > 0 ? ` · Floor ${minDroneAltitude}m` : ''}
-        </div>
-      </div>
 
-      {/* BOTTOM-CENTER FLOATING DOCK — Map Tools + Playback */}
-      <div className="pointer-events-none fixed bottom-4 left-1/2 z-30 -translate-x-1/2">
-        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/10 bg-slate-950/80 px-3 py-1.5 shadow-2xl backdrop-blur-md">
-          {/* Quick Tool Toggles */}
-          <div className="flex items-center gap-1">
+          <button
+            onClick={handleReplanStart}
+            className="flex shrink-0 items-center gap-1 rounded-full bg-teal-500 px-3 py-1 text-[11px] font-semibold text-slate-950 transition hover:bg-teal-400"
+          >
+            <RefreshCw className="h-3 w-3" /> Re-Plan
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5 rounded-full border border-white/10 bg-slate-900/80 p-0.5">
             <button
-              title="Select & inspect drone/task"
-              onClick={() => {
-                setBrushMode('SELECT');
-                setPickingTaskId(null);
-              }}
-              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
-                brushMode === 'SELECT'
-                  ? 'bg-teal-500 text-slate-950'
+              onClick={() => openLeftDrawer('drones')}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition ${
+                leftDrawerOpen && leftDrawerTab === 'drones'
+                  ? 'bg-white/15 text-white'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <MousePointer2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Select</span>
+              <Plane className="h-3 w-3" /> Fleet
             </button>
             <button
-              title="Add or edit tasks"
-              onClick={() => {
-                setLeftDrawerTab('tasks');
-                setLeftDrawerOpen(true);
-              }}
-              className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Task</span>
-            </button>
-            <button
-              title="Paint No-Fly Zone"
-              onClick={() => {
-                setSelectedRegionId(NFZ_REGION_ID);
-                setBrushMode(
-                  brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
-                    ? 'SELECT'
-                    : 'PAINT_REGION'
-                );
-              }}
-              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
-                brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
-                  ? 'bg-rose-500 text-white'
+              onClick={() => openLeftDrawer('tasks')}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition ${
+                leftDrawerOpen && leftDrawerTab === 'tasks'
+                  ? 'bg-white/15 text-white'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <ShieldBan className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">NFZ</span>
+              <Package className="h-3 w-3" /> Tasks
             </button>
             <button
-              title="Erase painted cell"
-              onClick={() => setBrushMode(brushMode === 'ERASE' ? 'SELECT' : 'ERASE')}
-              className={`rounded-full p-1.5 transition ${
-                brushMode === 'ERASE'
-                  ? 'bg-slate-600 text-white'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <Eraser className="h-3.5 w-3.5" />
-            </button>
-            <button
-              title="Move start depot"
-              onClick={() => setBrushMode(brushMode === 'SET_DEPOT' ? 'SELECT' : 'SET_DEPOT')}
-              className={`rounded-full p-1.5 transition ${
-                brushMode === 'SET_DEPOT'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <MapPin className="h-3.5 w-3.5" />
-            </button>
-            <button
-              title="Terrain layers & regions"
               onClick={() => openLeftDrawer('regions')}
-              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition ${
                 leftDrawerOpen && leftDrawerTab === 'regions'
                   ? 'bg-white/15 text-white'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <Layers className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Layers</span>
-            </button>
-          </div>
-
-          <span className="h-5 w-px bg-white/15" />
-
-          {/* Playback Controls */}
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => {
-                if (currentTick >= makespan && makespan > 0) {
-                  setCurrentTick(0);
-                  setIsPlaying(true);
-                } else {
-                  setIsPlaying((p) => !p);
-                }
-              }}
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-teal-500 text-slate-950 transition hover:bg-teal-400"
-              title={isPlaying ? 'Pause' : 'Play'}
-            >
-              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              <Layers className="h-3 w-3" /> Regions
             </button>
             <button
-              onClick={() => {
-                setIsPlaying(false);
-                setCurrentTick(0);
-              }}
-              title="Reset playback"
-              className="rounded-full p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+              onClick={() => setRightDrawerOpen((v) => !v)}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition ${
+                rightDrawerOpen
+                  ? 'bg-white/15 text-white'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <BarChart3 className="h-3 w-3" /> Analytics
             </button>
-            <div className="flex items-center gap-2">
-              <span className="w-12 text-right font-mono text-[10px] text-slate-400">
-                {currentTick}/{makespan}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(0, makespan)}
-                value={Math.min(currentTick, makespan)}
-                onChange={(e) => {
-                  setIsPlaying(false);
-                  setCurrentTick(Number(e.target.value));
-                }}
-                className="h-1.5 w-24 cursor-pointer accent-teal-400 sm:w-32"
-              />
-            </div>
-            <div className="flex overflow-hidden rounded-full border border-white/10 text-[9.5px]">
-              {([1, 2, 4] as const).map((sp) => (
-                <button
-                  key={sp}
-                  onClick={() => setPlaybackSpeed(sp)}
-                  className={`px-1.5 py-0.5 font-mono transition ${
-                    playbackSpeed === sp
-                      ? 'bg-white/20 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {sp}x
-                </button>
-              ))}
-            </div>
-            <select
-              value={overlayMode}
-              onChange={(e) => setOverlayMode(e.target.value as RouteOverlayMode)}
-              aria-label="Route overlay"
-              className="hidden rounded-full border border-white/10 bg-slate-900/90 px-2 py-0.5 text-[10px] text-slate-200 focus:outline-none md:block"
-            >
-              <option value="Optimized">Optimized</option>
-              <option value="Baseline">Baseline</option>
-              <option value="Both">Both</option>
-              {manualPlan && <option value="Manual">Manual</option>}
-            </select>
           </div>
         </div>
+      </header>
+
+      {/* ROW 2 — Main Workspace (strictly below header, above footer) */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* LEFT SIDEBAR — Pushes map aside cleanly below header */}
+        {leftDrawerOpen && (
+          <div className="z-20 h-full w-80 shrink-0 overflow-hidden border-r border-white/10 bg-slate-950">
+            <TablesPanel
+              drones={drones}
+              tasks={tasks}
+              regions={regions}
+              selectedRegionId={selectedRegionId}
+              pickingTaskId={pickingTaskId}
+              taskStatuses={taskStatuses}
+              activeTab={leftDrawerTab}
+              onTabChange={setLeftDrawerTab}
+              onClose={() => setLeftDrawerOpen(false)}
+              onAddDrone={(d) => setDrones((prev) => [...prev, d])}
+              onUpdateDrone={(d) => setDrones((prev) => prev.map((x) => (x.id === d.id ? d : x)))}
+              onDeleteDrone={(id) => {
+                setDrones((prev) => prev.filter((d) => d.id !== id));
+                setTasks((prev) =>
+                  prev.map((t) => (t.manualDroneId === id ? { ...t, manualDroneId: null } : t))
+                );
+              }}
+              onDrainDroneBattery={(id) =>
+                setDrones((prev) =>
+                  prev.map((d) =>
+                    d.id === id
+                      ? { ...d, battery: Math.max(0, Math.round(d.battery - d.maxBattery * 0.25)) }
+                      : d
+                  )
+                )
+              }
+              onAddTask={(t) => setTasks((prev) => [...prev, t])}
+              onUpdateTask={(t) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))}
+              onDeleteTask={(id) => {
+                setTasks((prev) => prev.filter((t) => t.id !== id));
+                if (pickingTaskId === id) {
+                  setPickingTaskId(null);
+                  setBrushMode('SELECT');
+                }
+              }}
+              onPickTaskDest={(id) => {
+                setPickingTaskId(id);
+                if (id) {
+                  setBrushMode('PICK_TASK');
+                  showToast('Click any cell on the map to set task destination');
+                } else {
+                  setBrushMode('SELECT');
+                }
+              }}
+              onAddRegion={(r) => setRegions((prev) => [...prev, r])}
+              onUpdateRegion={handleUpdateRegion}
+              onDeleteRegion={handleDeleteRegion}
+              onSelectRegion={(id) => {
+                setSelectedRegionId(id);
+                setBrushMode('PAINT_REGION');
+              }}
+            />
+          </div>
+        )}
+
+        {/* CENTER MAP CANVAS (z-0) */}
+        <div className="relative z-0 h-full min-w-0 flex-1 overflow-hidden">
+          <GridCanvas
+            grid={grid}
+            regions={regions}
+            drones={drones}
+            tasks={tasks}
+            depot={depot}
+            selectedRegionId={selectedRegionId}
+            brushMode={brushMode}
+            pickingTaskId={pickingTaskId}
+            overlayMode={overlayMode}
+            optimizedPlan={optimizedPlan}
+            baselinePlan={baselinePlan}
+            manualPlan={manualPlan}
+            activePlan={activePlan}
+            taskStatuses={taskStatuses}
+            currentTick={currentTick}
+            minDroneAltitude={minDroneAltitude}
+            toast={toast}
+            focusedEntity={focusedEntity}
+            onFocusChange={setFocusedEntity}
+            onCellAction={handleCellAction}
+          />
+
+          {/* Subtle Bottom-Left Spatial Orientation Overlay */}
+          <div className="pointer-events-none absolute bottom-3 left-3 z-10 hidden flex-col gap-1 rounded-lg border border-white/10 bg-slate-950/75 px-2.5 py-1.5 text-[9.5px] text-slate-300 backdrop-blur-md md:flex">
+            <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-1 font-mono font-semibold text-white">
+                <Compass className="h-3 w-3 text-teal-400" />
+                <span>N</span>
+              </div>
+              <div className="flex flex-col items-center">
+                <span className="font-mono text-[8.5px] text-slate-400">{scaleLabel}</span>
+                <div className="h-1 w-12 rounded-full border-x border-b border-slate-300/80" />
+              </div>
+              {wind.speed > 0 && (
+                <div className="flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] text-sky-300">
+                  <Wind className="h-2.5 w-2.5" />
+                  <span>
+                    {wind.speed} m/s {windDirectionLabel(wind.direction)}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="font-mono text-[9px] text-slate-400">
+              {loadedLocationLabel}
+              {loadedCoords
+                ? ` · ${loadedCoords.lat.toFixed(3)}, ${loadedCoords.lng.toFixed(3)}`
+                : ` · Depot (${depot.x}, ${depot.y})`}
+              {minDroneAltitude > 0 ? ` · Floor ${minDroneAltitude}m` : ''}
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT SIDEBAR — Pushes map aside cleanly below header */}
+        {rightDrawerOpen && (
+          <div className="z-20 h-full w-80 shrink-0 overflow-hidden border-l border-white/10 bg-slate-950">
+            <ResultsPanel
+              baselinePlan={baselinePlan}
+              optimizedPlan={optimizedPlan}
+              manualPlan={manualPlan}
+              overlayMode={overlayMode}
+              pendingLiveEdit={pendingLiveEdit}
+              weights={weights}
+              minSafetyDistance={minSafetyDistance}
+              minDroneAltitude={minDroneAltitude}
+              wind={wind}
+              canLiveReplan={canLiveReplan}
+              onWeightsChange={setWeights}
+              onMinSafetyDistanceChange={setMinSafetyDistance}
+              onMinDroneAltitudeChange={setMinDroneAltitude}
+              onWindChange={setWind}
+              onReplanStart={handleReplanStart}
+              onReplanLive={handleReplanLive}
+              onResetPreset={handleResetPreset}
+              onClose={() => setRightDrawerOpen(false)}
+            />
+          </div>
+        )}
       </div>
 
-      {/* LEFT EDGE DRAWER — Fleet / Tasks / Layers (closed by default) */}
-      <div
-        className={`fixed bottom-0 left-0 top-0 z-40 w-[370px] max-w-[92vw] border-r border-white/10 shadow-2xl transition-transform duration-200 ease-out ${
-          leftDrawerOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-      >
-        <TablesPanel
-          drones={drones}
-          tasks={tasks}
-          regions={regions}
-          selectedRegionId={selectedRegionId}
-          pickingTaskId={pickingTaskId}
-          taskStatuses={taskStatuses}
-          activeTab={leftDrawerTab}
-          onTabChange={setLeftDrawerTab}
-          onClose={() => setLeftDrawerOpen(false)}
-          onAddDrone={(d) => setDrones((prev) => [...prev, d])}
-          onUpdateDrone={(d) => setDrones((prev) => prev.map((x) => (x.id === d.id ? d : x)))}
-          onDeleteDrone={(id) => {
-            setDrones((prev) => prev.filter((d) => d.id !== id));
-            setTasks((prev) =>
-              prev.map((t) => (t.manualDroneId === id ? { ...t, manualDroneId: null } : t))
-            );
-          }}
-          onDrainDroneBattery={(id) =>
-            setDrones((prev) =>
-              prev.map((d) =>
-                d.id === id
-                  ? { ...d, battery: Math.max(0, Math.round(d.battery - d.maxBattery * 0.25)) }
-                  : d
-              )
-            )
-          }
-          onAddTask={(t) => setTasks((prev) => [...prev, t])}
-          onUpdateTask={(t) => setTasks((prev) => prev.map((x) => (x.id === t.id ? t : x)))}
-          onDeleteTask={(id) => {
-            setTasks((prev) => prev.filter((t) => t.id !== id));
-            if (pickingTaskId === id) {
+      {/* ROW 3 — Dedicated Bottom Footer Bar (z-30, never overlaps grid or sidebars) */}
+      <footer className="z-30 flex h-11 shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-slate-950/95 px-3 text-xs backdrop-blur-md">
+        {/* Left: Quick Map Tools */}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            title="Select & inspect drone/task"
+            onClick={() => {
+              setBrushMode('SELECT');
               setPickingTaskId(null);
-              setBrushMode('SELECT');
-            }
-          }}
-          onPickTaskDest={(id) => {
-            setPickingTaskId(id);
-            if (id) {
-              setBrushMode('PICK_TASK');
-              setLeftDrawerOpen(false);
-              showToast('Click any cell on the map to set task destination');
-            } else {
-              setBrushMode('SELECT');
-            }
-          }}
-          onAddRegion={(r) => setRegions((prev) => [...prev, r])}
-          onUpdateRegion={handleUpdateRegion}
-          onDeleteRegion={handleDeleteRegion}
-          onSelectRegion={(id) => {
-            setSelectedRegionId(id);
-            setBrushMode('PAINT_REGION');
-          }}
-        />
-      </div>
+            }}
+            className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+              brushMode === 'SELECT'
+                ? 'bg-teal-500 text-slate-950'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <MousePointer2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Select</span>
+          </button>
+          <button
+            title="Add or edit tasks"
+            onClick={() => {
+              setLeftDrawerTab('tasks');
+              setLeftDrawerOpen(true);
+            }}
+            className="flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Task</span>
+          </button>
+          <button
+            title="Paint No-Fly Zone"
+            onClick={() => {
+              setSelectedRegionId(NFZ_REGION_ID);
+              setBrushMode(
+                brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
+                  ? 'SELECT'
+                  : 'PAINT_REGION'
+              );
+            }}
+            className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+              brushMode === 'PAINT_REGION' && selectedRegionId === NFZ_REGION_ID
+                ? 'bg-rose-500 text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <ShieldBan className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">NFZ</span>
+          </button>
+          <button
+            title="Erase painted cell"
+            onClick={() => setBrushMode(brushMode === 'ERASE' ? 'SELECT' : 'ERASE')}
+            className={`rounded-full p-1.5 transition ${
+              brushMode === 'ERASE'
+                ? 'bg-slate-600 text-white'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Eraser className="h-3.5 w-3.5" />
+          </button>
+          <button
+            title="Move start depot"
+            onClick={() => setBrushMode(brushMode === 'SET_DEPOT' ? 'SELECT' : 'SET_DEPOT')}
+            className={`rounded-full p-1.5 transition ${
+              brushMode === 'SET_DEPOT'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <MapPin className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
-      {/* RIGHT EDGE DRAWER — Analytics & Settings (closed by default) */}
-      <div
-        className={`fixed bottom-0 right-0 top-0 z-40 w-[350px] max-w-[92vw] border-l border-white/10 shadow-2xl transition-transform duration-200 ease-out ${
-          rightDrawerOpen ? 'translate-x-0' : 'translate-x-full'
-        }`}
-      >
-        <ResultsPanel
-          baselinePlan={baselinePlan}
-          optimizedPlan={optimizedPlan}
-          manualPlan={manualPlan}
-          overlayMode={overlayMode}
-          pendingLiveEdit={pendingLiveEdit}
-          weights={weights}
-          minSafetyDistance={minSafetyDistance}
-          minDroneAltitude={minDroneAltitude}
-          canLiveReplan={canLiveReplan}
-          onWeightsChange={setWeights}
-          onMinSafetyDistanceChange={setMinSafetyDistance}
-          onMinDroneAltitudeChange={setMinDroneAltitude}
-          onReplanStart={handleReplanStart}
-          onReplanLive={handleReplanLive}
-          onResetPreset={handleResetPreset}
-          onClose={() => setRightDrawerOpen(false)}
-        />
-      </div>
+        {/* Center: Playback Controls */}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+          <button
+            onClick={() => {
+              if (currentTick >= makespan && makespan > 0) {
+                setCurrentTick(0);
+                setIsPlaying(true);
+              } else {
+                setIsPlaying((p) => !p);
+              }
+            }}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-teal-500 text-slate-950 transition hover:bg-teal-400"
+            title={isPlaying ? 'Pause' : 'Play'}
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            onClick={() => {
+              setIsPlaying(false);
+              setCurrentTick(0);
+            }}
+            title="Reset playback"
+            className="shrink-0 rounded-full p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+          <span className="w-12 shrink-0 text-right font-mono text-[10px] text-slate-400">
+            {currentTick}/{makespan}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, makespan)}
+            value={Math.min(currentTick, makespan)}
+            onChange={(e) => {
+              setIsPlaying(false);
+              setCurrentTick(Number(e.target.value));
+            }}
+            className="h-1.5 w-28 max-w-xs flex-1 cursor-pointer accent-teal-400"
+          />
+          <div className="flex shrink-0 overflow-hidden rounded-full border border-white/10 text-[9.5px]">
+            {([1, 2, 4] as const).map((sp) => (
+              <button
+                key={sp}
+                onClick={() => setPlaybackSpeed(sp)}
+                className={`px-1.5 py-0.5 font-mono transition ${
+                  playbackSpeed === sp
+                    ? 'bg-white/20 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {sp}x
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Right: Route Overlay Selector */}
+        <div className="flex shrink-0 items-center gap-2">
+          <select
+            value={overlayMode}
+            onChange={(e) => setOverlayMode(e.target.value as RouteOverlayMode)}
+            aria-label="Route overlay"
+            className="rounded-md border border-white/10 bg-slate-900/90 px-2 py-1 text-[10.5px] text-slate-200 focus:outline-none"
+          >
+            <option value="Optimized">Optimized</option>
+            <option value="Baseline">Baseline</option>
+            <option value="Both">Both</option>
+            {manualPlan && <option value="Manual">Manual</option>}
+          </select>
+        </div>
+      </footer>
     </div>
   );
 }

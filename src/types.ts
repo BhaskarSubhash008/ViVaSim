@@ -119,6 +119,11 @@ export interface ObjectiveWeights {
   wSafety: number; // default 1.0, range 0..5, step 0.5
 }
 
+export interface WindSettings {
+  speed: number; // 0 to 20 m/s (default: 0)
+  direction: number; // 0 to 359 degrees (0 = from North, 90 = East, 180 = South, 270 = West)
+}
+
 export interface PlanMetrics {
   makespan: number;
   tasksCompleted: number;

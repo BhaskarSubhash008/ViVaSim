@@ -1,6 +1,23 @@
-import { Coord, Drone, EfficiencyWarning, GridCell, Task, Violation, ViolationCode } from '../types';
+import { Coord, Drone, EfficiencyWarning, GridCell, Task, Violation, ViolationCode, WindSettings } from '../types';
 import { HOVER_ENERGY_FACTOR } from './constants';
-import { PathCache, PathResult } from './pathfinding';
+import { cellStepCost, PathCache, PathResult } from './pathfinding';
+import { windEnergyMultiplier } from './wind';
+
+function adjustPathEnergyForWind(
+  grid: GridCell[][],
+  path: PathResult,
+  consumptionRate: number,
+  wind?: WindSettings
+): PathResult {
+  if (!wind || wind.speed <= 0 || path.cells.length <= 1) return path;
+  let energyCost = 0;
+  for (let i = 0; i < path.cells.length - 1; i++) {
+    const u = path.cells[i];
+    const v = path.cells[i + 1];
+    energyCost += cellStepCost(grid[u.y][u.x], grid[v.y][v.x]) * consumptionRate * windEnergyMultiplier(u, v, wind);
+  }
+  return { ...path, energyCost: Number.isFinite(energyCost) ? energyCost : path.energyCost };
+}
 
 export interface FeasibilityResult {
   feasible: boolean;
@@ -30,7 +47,8 @@ export function checkTaskFeasibility(
   usedDistance: number,
   batteryLimit: number = drone.battery,
   rangeLimit: number = drone.maxRange,
-  minDroneAltitude: number = 0
+  minDroneAltitude: number = 0,
+  wind?: WindSettings
 ): FeasibilityResult {
   const destCell = grid[task.destY]?.[task.destX];
 
@@ -80,7 +98,7 @@ export function checkTaskFeasibility(
   const taskDest: Coord = { x: task.destX, y: task.destY };
 
   // 5. UNREACHABLE
-  const legTo = cache.findPath(
+  const rawLegTo = cache.findPath(
     grid,
     gridVersion,
     pos,
@@ -88,16 +106,17 @@ export function checkTaskFeasibility(
     drone.peakAltitude,
     drone.consumptionRate
   );
-  if (!legTo) {
+  if (!rawLegTo) {
     return {
       feasible: false,
       code: 'UNREACHABLE',
       message: `${drone.name} has no valid path from (${pos.x}, ${pos.y}) to ${task.tid} (${task.destX}, ${task.destY}).`,
     };
   }
+  const legTo = adjustPathEnergyForWind(grid, rawLegTo, drone.consumptionRate, wind);
 
   // 6. RETURN_PATH_BLOCKED
-  const legBack = cache.findPath(
+  const rawLegBack = cache.findPath(
     grid,
     gridVersion,
     taskDest,
@@ -105,13 +124,14 @@ export function checkTaskFeasibility(
     drone.peakAltitude,
     drone.consumptionRate
   );
-  if (!legBack) {
+  if (!rawLegBack) {
     return {
       feasible: false,
       code: 'RETURN_PATH_BLOCKED',
       message: `${drone.name} cannot return to depot (${depot.x}, ${depot.y}) from ${task.tid}.`,
     };
   }
+  const legBack = adjustPathEnergyForWind(grid, rawLegBack, drone.consumptionRate, wind);
 
   // 7. serviceEnergy
   const serviceEnergy = task.serviceTime * HOVER_ENERGY_FACTOR * drone.consumptionRate;
@@ -160,7 +180,8 @@ export function evaluateDroneRoute(
   depot: Coord,
   batteryLimit: number = drone.battery,
   rangeLimit: number = drone.maxRange,
-  minDroneAltitude: number = 0
+  minDroneAltitude: number = 0,
+  wind?: WindSettings
 ): {
   feasible: boolean;
   totalEnergy: number;
@@ -185,7 +206,8 @@ export function evaluateDroneRoute(
       usedDistance,
       batteryLimit,
       rangeLimit,
-      minDroneAltitude
+      minDroneAltitude,
+      wind
     );
     if (!check.feasible) {
       violations.push({
@@ -207,7 +229,7 @@ export function evaluateDroneRoute(
     pos = { x: task.destX, y: task.destY };
   }
 
-  const back = cache.findPath(
+  const rawBack = cache.findPath(
     grid,
     gridVersion,
     pos,
@@ -215,7 +237,7 @@ export function evaluateDroneRoute(
     drone.peakAltitude,
     drone.consumptionRate
   );
-  if (!back) {
+  if (!rawBack) {
     if (taskSequence.length > 0) {
       const last = taskSequence[taskSequence.length - 1];
       violations.push({
@@ -234,6 +256,7 @@ export function evaluateDroneRoute(
     };
   }
 
+  const back = adjustPathEnergyForWind(grid, rawBack, drone.consumptionRate, wind);
   usedEnergy += back.energyCost;
   usedDistance += back.distanceCells;
 

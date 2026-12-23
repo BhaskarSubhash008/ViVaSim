@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Battery, Crosshair, Layers, Package, Plane, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Battery,
+  Crosshair,
+  Layers,
+  Minus,
+  Package,
+  Plane,
+  Plus,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import { Coord, Drone, GridCell, PlanResult, Region, Task, TaskStatus } from '../types';
 import { GRID_HEIGHT, GRID_WIDTH } from '../engine/constants';
 
@@ -67,6 +78,42 @@ export function GridCanvas({
   const [hovered, setHovered] = useState<Coord | null>(null);
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [isPointerDown, setIsPointerDown] = useState(false);
+
+  // Zoom & pan state (0.5x to 3.0x, step 0.25)
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const didPanRef = useRef(false);
+
+  const clampZoom = (val: number) => Math.max(0.5, Math.min(3.0, Math.round(val * 4) / 4));
+  const handleZoomIn = () => setZoom((z) => clampZoom(z + 0.25));
+  const handleZoomOut = () =>
+    setZoom((z) => {
+      const next = clampZoom(z - 0.25);
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  const handleZoomReset = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  // Non-passive wheel zoom listener on canvas container
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      setZoom((z) => {
+        const next = clampZoom(z + delta);
+        if (next <= 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   const regionMap = new Map(regions.map((r) => [r.id, r]));
 
@@ -454,19 +501,93 @@ export function GridCanvas({
       ref={containerRef}
       className="relative flex h-full w-full items-center justify-center overflow-hidden bg-slate-950"
     >
+      {/* Compact Floating Zoom Toolbar (top-center of grid canvas) */}
+      <div className="pointer-events-auto absolute left-1/2 top-2.5 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/10 bg-slate-950/85 px-2 py-1 text-[10.5px] shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onClick={handleZoomOut}
+          disabled={zoom <= 0.5}
+          title="Zoom Out"
+          aria-label="Zoom Out"
+          className="rounded-full p-1 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+        >
+          <Minus className="h-3 w-3" />
+        </button>
+        <span className="w-10 text-center font-mono text-[10px] font-medium text-slate-200">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          type="button"
+          onClick={handleZoomIn}
+          disabled={zoom >= 3}
+          title="Zoom In"
+          aria-label="Zoom In"
+          className="rounded-full p-1 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+        <span className="mx-0.5 h-3.5 w-px bg-white/15" />
+        <button
+          type="button"
+          onClick={handleZoomReset}
+          disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
+          title="Reset zoom to fit view"
+          className="flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+        >
+          <RotateCcw className="h-2.5 w-2.5" /> Reset
+        </button>
+      </div>
+
       <canvas
         ref={canvasRef}
+        style={{
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transformOrigin: 'center center',
+        }}
         onMouseDown={(e) => {
+          // Support panning with middle-mouse or Shift+drag when zoomed in
+          if (e.button === 1 || (zoom > 1 && e.shiftKey)) {
+            panDragRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: pan.x,
+              origY: pan.y,
+            };
+            didPanRef.current = false;
+            return;
+          }
           const cell = getCellFromEvent(e);
           if (!cell) return;
           if (brushMode === 'SELECT') {
-            handleSelectAtCell(cell.x, cell.y);
+            if (zoom > 1) {
+              panDragRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: pan.x,
+                origY: pan.y,
+              };
+              didPanRef.current = false;
+            } else {
+              handleSelectAtCell(cell.x, cell.y);
+            }
             return;
           }
           setIsPointerDown(true);
           onCellAction(cell.x, cell.y);
         }}
         onMouseMove={(e) => {
+          if (panDragRef.current) {
+            const dx = e.clientX - panDragRef.current.startX;
+            const dy = e.clientY - panDragRef.current.startY;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+              didPanRef.current = true;
+              setPan({
+                x: panDragRef.current.origX + dx,
+                y: panDragRef.current.origY + dy,
+              });
+            }
+            return;
+          }
           const cell = getCellFromEvent(e);
           setHovered(cell);
           setCursorPos({ x: e.clientX, y: e.clientY });
@@ -474,14 +595,31 @@ export function GridCanvas({
             onCellAction(cell.x, cell.y);
           }
         }}
-        onMouseUp={() => setIsPointerDown(false)}
+        onMouseUp={(e) => {
+          if (panDragRef.current) {
+            const wasClick = !didPanRef.current;
+            panDragRef.current = null;
+            didPanRef.current = false;
+            if (wasClick && brushMode === 'SELECT') {
+              const cell = getCellFromEvent(e);
+              if (cell) handleSelectAtCell(cell.x, cell.y);
+            }
+          }
+          setIsPointerDown(false);
+        }}
         onMouseLeave={() => {
+          panDragRef.current = null;
+          didPanRef.current = false;
           setIsPointerDown(false);
           setHovered(null);
           setCursorPos(null);
         }}
-        className={`rounded-lg border border-white/10 shadow-2xl ${
-          brushMode === 'SELECT' ? 'cursor-pointer' : 'cursor-crosshair'
+        className={`rounded-lg border border-white/10 shadow-2xl transition-transform duration-75 ${
+          brushMode === 'SELECT'
+            ? zoom > 1
+              ? 'cursor-grab active:cursor-grabbing'
+              : 'cursor-pointer'
+            : 'cursor-crosshair'
         }`}
       />
 
@@ -515,9 +653,9 @@ export function GridCanvas({
         </div>
       )}
 
-      {/* Floating Toast (top center, below pills) */}
+      {/* Floating Toast (below zoom bar inside canvas area) */}
       {(toast || tickConflicts.length > 0) && (
-        <div className="pointer-events-none fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/35 bg-slate-950/80 px-3.5 py-1.5 text-[11px] text-amber-200 shadow-2xl backdrop-blur-md">
+        <div className="pointer-events-none absolute left-1/2 top-12 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/35 bg-slate-950/85 px-3.5 py-1 text-[11px] text-amber-200 shadow-2xl backdrop-blur-md">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           <span className="max-w-[420px] truncate">
             {toast ??
@@ -528,7 +666,7 @@ export function GridCanvas({
 
       {/* Click-to-Focus Floating Inspector Card */}
       {focusedDrone && (
-        <div className="fixed bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+        <div className="absolute bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-white">
               <span
@@ -596,7 +734,7 @@ export function GridCanvas({
       )}
 
       {focusedTask && (
-        <div className="fixed bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+        <div className="absolute bottom-20 right-4 z-20 w-60 rounded-xl border border-white/15 bg-slate-950/85 p-3 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-semibold text-white">
               <Package className="h-3.5 w-3.5 text-amber-300" />

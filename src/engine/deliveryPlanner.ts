@@ -10,6 +10,7 @@ import {
   PlanResult,
   Task,
   Violation,
+  WindSettings,
 } from '../types';
 import {
   HOVER_ENERGY_FACTOR,
@@ -36,6 +37,7 @@ export interface PlannerContext {
   weights: ObjectiveWeights;
   minSafetyDistance: number;
   minDroneAltitude?: number;
+  wind?: WindSettings;
   snapshots?: LiveDroneSnapshot[]; // if provided, live re-plan mode
 }
 
@@ -113,7 +115,8 @@ function computePrimaryViolation(
       0,
       c.batteryLimit,
       c.rangeLimit,
-      ctx.minDroneAltitude ?? 0
+      ctx.minDroneAltitude ?? 0,
+      ctx.wind
     );
     if (!res.feasible) {
       const code = res.code!;
@@ -266,7 +269,8 @@ function buildPlanResult(
         initialBattery: c.batteryLimit,
       },
       taskMap,
-      ctx.depot
+      ctx.depot,
+      ctx.wind
     );
   });
 
@@ -563,7 +567,8 @@ function evaluateAssignmentFast(
       ctx.depot,
       c.batteryLimit,
       c.rangeLimit,
-      ctx.minDroneAltitude ?? 0
+      ctx.minDroneAltitude ?? 0,
+      ctx.wind
     );
 
     if (!evalRes.feasible) {
@@ -915,7 +920,8 @@ export function runManualPlan(ctx: PlannerContext, refMakespan: number): PlanRes
       st.usedDistance,
       c.batteryLimit,
       c.rangeLimit,
-      ctx.minDroneAltitude ?? 0
+      ctx.minDroneAltitude ?? 0,
+      ctx.wind
     );
 
     if (check.feasible) {
