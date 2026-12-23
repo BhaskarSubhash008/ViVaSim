@@ -1,6 +1,6 @@
 # ViVaSim — Technical Architecture & Algorithms (`tech.md`)
 
-This document describes the technology stack, data model, pathfinding, feasibility rules, optimization algorithms, conflict resolution engine, and rendering pipeline powering **ViVaSim**.
+This document describes the technology stack, data model, pathfinding, real-world elevation import, wind physics, feasibility rules, optimization algorithms, conflict resolution engine, and rendering pipeline powering **ViVaSim**.
 
 ---
 
@@ -8,13 +8,14 @@ This document describes the technology stack, data model, pathfinding, feasibili
 
 | Layer | Technology | Purpose |
 | --- | --- | --- |
-| **Framework** | React 18 | Component state & declarative 3-column workspace |
+| **Framework** | React 18 | Component state & zero-collision 3-row flex workspace |
 | **Language** | TypeScript 5 (`strict: true`) | Exact schemas and compile-time safety |
 | **Bundler** | Vite 6 | Fast dev server and production bundling |
 | **Styling** | Tailwind CSS 3 | Utility-first dark-mode UI |
-| **Icons** | `lucide-react` | Crisp toolbar, table, and status iconography |
-| **Rendering** | HTML5 2D Canvas | HiDPI (`devicePixelRatio`) 50×50 grid, route overlays, and animated drones |
-| **Architecture** | 100% Client-Side | Zero backend, API, database, authentication, or external routing libraries |
+| **Icons** | `lucide-react` | Toolbar, sidebar, telemetry, and status icons |
+| **Rendering** | HTML5 2D Canvas | HiDPI (`devicePixelRatio`) `50×50` grid with zoom/pan and click-to-focus |
+| **External Data** | OpenStreetMap Nominatim + Open-Meteo Elevation (optional Google Maps JS SDK) | Free zero-key place search autocomplete & elevation terrain import |
+| **Architecture** | 100% Client-Side | Zero backend, database, authentication, or external routing libraries |
 
 ---
 
@@ -22,21 +23,23 @@ This document describes the technology stack, data model, pathfinding, feasibili
 
 ```
 src/
-├── types.ts                  # Exact data schemas & interfaces
+├── types.ts                  # Exact data schemas (incl. WindSettings, ViolationCode)
 ├── data/presets.ts           # Default 50×50 terrain, 3 drones, 7 tasks
 ├── engine/
-│   ├── constants.ts          # Grid, energy, SA, and conflict constants
+│   ├── constants.ts          # Grid, energy, SA, conflict constants, OPTIMIZATION_PRESETS
 │   ├── prng.ts               # Deterministic Mulberry32 PRNG
-│   ├── pathfinding.ts        # Terrain- & altitude-aware A* + MinHeap + cache
-│   ├── feasibility.ts        # 9 ordered hard feasibility checks + over-allocation check
-│   ├── timeline.ts           # Discrete tick-by-tick timeline builder (subSteps)
+│   ├── pathfinding.ts        # Terrain- & altitude-aware A* + MinHeap + PathCache
+│   ├── elevation.ts          # Nominatim autocomplete/geocoding + Open-Meteo/Google bilinear grid
+│   ├── wind.ts               # Safe, bounded post-path wind energy multiplier
+│   ├── feasibility.ts        # Ordered hard feasibility rules + delta-based checkOverAllocation
+│   ├── timeline.ts           # Discrete tick-by-tick timeline builder (subSteps + wind)
 │   ├── conflictResolver.ts   # Conflict detection & resolution cascade
 │   ├── scoring.ts            # Normalized multi-objective cost function
 │   └── deliveryPlanner.ts    # Greedy Baseline, Simulated Annealing, and Manual planners
 └── components/
-    ├── TablesPanel.tsx       # Drones, Tasks, Regions CRUD tables
-    ├── GridCanvas.tsx        # 50×50 HiDPI canvas + toolbar + playback + telemetry
-    └── ResultsPanel.tsx      # Controls, sliders, comparison table, logs
+    ├── TablesPanel.tsx       # Tabbed left sidebar (Fleet, Tasks w/ Svc(t), Regions)
+    ├── GridCanvas.tsx        # 50×50 HiDPI canvas, zoom/pan, hover tooltip, focus inspector
+    └── ResultsPanel.tsx      # Right sidebar: presets, safety/wind, Advanced Tuning, tabs
 ```
 
 ---
@@ -44,41 +47,64 @@ src/
 ## 3. Pathfinding — Terrain- & Altitude-Aware A\* (`src/engine/pathfinding.ts`)
 
 - **Movement:** 4-directional cardinal neighbors only (`N, E, S, W`) to prevent diagonal corner-cutting through No-Fly Zones.
-- **Impassability:** Cell `v` is blocked if `v.isNoFlyZone === true` or `v.altitude > drone.peakAltitude`.
+- **Impassability:** Both `startCell` and `goalCell` (and every traversed cell `v`) are blocked if `isNoFlyZone === true` or `altitude > drone.peakAltitude`.
 - **Edge Cost (`u -> v`):**
   ```
   stepCost = 1 + 0.5 * (max(0, v.altitude - u.altitude) / 100)
   ```
-  Climbing `+100m` adds `+50%` energy cost to that transition. Energy used is `stepCost * drone.consumptionRate`.
+  Energy used without wind is `stepCost * drone.consumptionRate`.
 - **Heuristic:** Admissible Manhattan distance `|v.x - goal.x| + |v.y - goal.y|`.
 - **Tie-Breaking:** Lowest `f = g + h`, then lowest `h`, then lowest `y`, then lowest `x`.
-- **Data Structure:** Custom binary **min-heap** (`MinHeap`) for `O(log n)` open-set operations.
-- **Caching:** Keyed by `` `${gridVersion}|${peakAltitude}|${start.x},${start.y}|${goal.x},${goal.y}` `` so drones sharing `peakAltitude` share cached paths. Any terrain/region/NFZ change increments `gridVersion` to invalidate stale entries. Temporary single-cell detour blocks bypass the cache.
+- **Data Structure:** Binary **min-heap** (`MinHeap`).
+- **Caching:** Keyed strictly by `` `${gridVersion}|${peakAltitude}|${start.x},${start.y}|${goal.x},${goal.y}` ``. Terrain/region/NFZ changes increment `gridVersion` to invalidate stale entries. Temporary single-cell detour blocks bypass the cache.
 
 ---
 
-## 4. Feasibility & Efficiency Checks (`src/engine/feasibility.ts`)
+## 4. Real-World Elevation & Geocoding (`src/engine/elevation.ts`)
 
-When evaluating appending task `t` to a drone's route, 9 checks execute in exact order:
+- **Autocomplete (`searchLocations`):** Queries OpenStreetMap Nominatim (`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=<QUERY>`) with a `400ms` debounce and `AbortController` cleanup. Triggers only when `query.trim().length >= 2` and skips raw `"lat, lng"` coordinate strings.
+- **Geocoding (`geocodeLocation`):** Parses raw `"lat, lng"` strings directly; otherwise queries Nominatim (`limit=1`).
+- **Elevation Sampling (`fetchTerrainGrid`):**
+  - Builds a bounding box around `(centerLat, centerLng)` for `rangeKm` (`1`, `2`, or `5 km`) using `111.32 km/deg` adjusted by `cos(lat)`.
+  - Requests a **`10×10` sample matrix (100 points)** in a single Open-Meteo HTTP call (`https://api.open-meteo.com/v1/elevation`). Supports optional Google Maps JS `ElevationService` when `VITE_GOOGLE_MAPS_API_KEY` is provided, with graceful fallback to Open-Meteo.
+  - Normalizes heights relative to `minElev` (`0 m` AGL) and applies **bilinear interpolation** (`bilinearSample`) onto the `50×50` `GridCell[][]` grid, bucketing cells into 5 elevation `Region` bands (`elev-1`..`elev-5`) while preserving `NFZ_REGION_ID`.
+
+---
+
+## 5. Safe Post-Path Wind Physics (`src/engine/wind.ts`)
+
+Geometric A\* routing and `PathCache` are **never** modified by wind. Wind (`WindSettings`: `speed: 0..20 m/s`, `direction: 0..359°` blowing *from*) is applied strictly as a post-path step energy multiplier:
+
+- Computes vector alignment between step direction `(dx, dy)` and wind-blows-toward vector `(sin(dir+180°), -cos(dir+180°))`.
+- Headwinds increase step energy up to **`+80%`** (`1.80×`); tailwinds save up to **`-25%`** (`0.75×`).
+- Always finite, NaN-proof, and strictly clamped to `[0.75, 1.80]`. Returns `1.0` when `speed <= 0`.
+
+---
+
+## 6. Feasibility & Delta-Based Efficiency Checks (`src/engine/feasibility.ts`)
+
+9 ordered checks execute when appending task `t` to a drone's route:
 
 1. `TASK_IN_NFZ` — Destination is inside a No-Fly Zone.
-2. `ALTITUDE_EXCEEDED` — Destination altitude exceeds `drone.peakAltitude`.
+2. `ALTITUDE_EXCEEDED` — `minDroneAltitude > 0 && drone.peakAltitude < minDroneAltitude`, or destination altitude exceeds `drone.peakAltitude`.
 3. `PAYLOAD_EXCEEDED` — `task.weight > drone.payload`.
 4. `SENSOR_MISMATCH` — Required sensor not installed on the drone.
 5. `UNREACHABLE` — No A\* path from current position to destination.
 6. `RETURN_PATH_BLOCKED` — No A\* path from destination back to depot.
 7. Computes `serviceEnergy = task.serviceTime * 0.25 * drone.consumptionRate`.
-8. `INSUFFICIENT_BATTERY` — Accumulated + leg + service + return energy exceeds available battery.
+8. `INSUFFICIENT_BATTERY` — Accumulated + wind-adjusted leg + service + return energy exceeds available battery.
 9. `RANGE_EXCEEDED` — Accumulated + leg + return distance exceeds remaining range.
 
+Additional planner/resolver codes: `BATTERY_CONFLICT_UNRESOLVED` (ran out of battery during conflict hold/detour) and `FLEET_CAPACITY_EXCEEDED` (drones can handle the task individually, but none have remaining capacity alongside other tasks).
+
 **Delta-Based Efficiency Check (`checkOverAllocation`):**
-Evaluates each drone's **actual** remaining battery, remaining range, and `startPos` (including live snapshots). Compares real energy cost and per-leg ceiling flight ticks (`ceil(legTo / speed) + ceil(legBack / speed)`). Emits an `EfficiencyWarning` only when another feasible drone saves `>= 15%` energy **or** `>= 2` ticks, and explicitly surfaces negative trade-offs (e.g., extra ticks or extra battery).
+Evaluates each drone's **actual** `startPos`, `batteryLimit`, and `rangeLimit` (including live snapshots). Compares real energy cost and per-leg ceiling flight ticks (`ceil(legTo / speed) + ceil(legBack / speed)`). Emits an `EfficiencyWarning` only when another feasible drone saves `>= 15%` energy **or** `>= 2` ticks, and always reports negative trade-offs explicitly.
 
 ---
 
-## 5. Multi-Objective Scoring (`src/engine/scoring.ts`)
+## 7. Multi-Objective Scoring & Presets (`src/engine/scoring.ts`, `src/engine/constants.ts`)
 
-Lower is better. Both Baseline and Optimized share the same `refMakespan` (Baseline's pre-resolution makespan) for apples-to-apples comparison:
+Lower score is better. Baseline and Optimized share the same `refMakespan` (Baseline's pre-resolution makespan):
 
 ```ts
 score =
@@ -91,66 +117,31 @@ score =
   1000      * hardViolationCount
 ```
 
----
-
-## 6. Planners (`src/engine/deliveryPlanner.ts`)
-
-### A. Baseline — Greedy Nearest-Feasible
-- Sorts tasks strictly by `tid` ascending (ignores priority).
-- Repeatedly assigns the nearest feasible `(drone, task)` pair from each drone's current position. Ties break by `tid` ascending (numeric-aware).
-- Builds tick timelines and runs conflict resolution.
-
-### B. Optimized — Deterministic Simulated Annealing (SA)
-- **PRNG:** `mulberry32(42)` (`src/engine/prng.ts`) ensures 100% reproducible outputs for identical inputs.
-- **Hyperparameters:** `T_initial = 1.5`, `alpha = 0.99`, `T_min = 0.005`, `maxIterations = 600` (fixed iteration cap without wall-clock cutoff for reproducible deterministic runs with `mulberry32(42)`).
-- **Seeding:** Evaluates both a priority-descending best-insertion seed and the Greedy Baseline seed; starts from the lower-cost state.
-- **Mutation Operators:**
-  - `REORDER_2OPT` (`[0.00, 0.25)`) — reverses a random sub-segment of a drone's route.
-  - `RELOCATE` (`[0.25, 0.50)`) — moves a random task to another drone/position.
-  - `SWAP_INTER` (`[0.50, 0.75)`) — swaps two tasks across two drones (or relocates into an idle drone / swaps with unassigned).
-  - `SWAP_INTRA` (`[0.75, 0.90)`) — swaps two positions inside one drone's route.
-  - `INSERT_UNASSIGNED` (`[0.90, 1.00)`) — inserts the highest-priority unassigned task into its lowest-cost feasible slot.
-- **Acceptance:** Accepts if `Δcost <= 0` or `rng() < exp(-Δcost / T)`.
-- **Post-Conflict Guarantee:** Compares the final SA best route against the Greedy seed **after** running full conflict resolution, keeping whichever achieves the strictly lower `objectiveScore`.
-
-### C. Manual Evaluation
-- Evaluates explicit `manualDroneId` overrides directly against all 9 feasibility rules, `checkOverAllocation`, timeline construction, and conflict resolution.
+| Preset (`OPTIMIZATION_PRESETS`) | `wTime` | `wBattery` | `wPriority` | `wSafety` |
+| --- | :---: | :---: | :---: | :---: |
+| **Balanced** *(default)* | `1.0` | `1.0` | `2.0` | `1.0` |
+| **Fastest** | `4.0` | `0.5` | `2.0` | `0.5` |
+| **Max Safety** | `0.5` | `3.0` | `2.0` | `4.0` |
 
 ---
 
-## 7. Timeline Builder & Conflict Resolution
+## 8. Planners (`src/engine/deliveryPlanner.ts`)
 
-### Timeline (`src/engine/timeline.ts`)
-- Uses a floating-point **step accumulator** (`distBudget += drone.speed`) so fractional (`0.5`) and multi-cell (`2`, `3`) speeds advance cell-by-cell without skipping any grid cell.
-- Intermediate cells crossed in a single tick are stored in `frame.subSteps`.
-- Hovering during `SERVICING` or `WAIT_CONFLICT` drains `0.25 * drone.consumptionRate` per tick.
-- After returning to Depot, drones pad to `makespan` with `IDLE_DEPOT` frames at `0` drain.
-
-### Conflict Resolver (`src/engine/conflictResolver.ts`)
-Scans all drone pairs `(dA, dB)` at ticks `1..maxTick` (skipping depot cells):
-1. `CELL_OVERLAP` — same endpoint or overlapping intermediate `subSteps`.
-2. `HEAD_ON_SWAP` — drones swap adjacent cells between `t-1` and `t`.
-3. `SEPARATION_VIOLATION` — Euclidean distance `< minSafetyDistance` (when `> 0`).
-
-**Right-of-Way:** Higher active task priority proceeds → tie-break 1: lower remaining battery `%` proceeds → tie-break 2: alphabetical drone name proceeds.
-
-**Resolution Cascade** (bounded by `MAX_CONFLICT_PASSES = 100`):
-1. **Delay Hold:** Inserts a 1-tick `WAIT_CONFLICT` frame at the previous cell, shifting subsequent frames `+1` tick and deducting hover energy. If remaining battery drops `< 0`, marks unresolved and emits `BATTERY_CONFLICT_UNRESOLVED`.
-2. **Detour Fallback:** After `MAX_CONSECUTIVE_WAITS = 5` waits at the same cell, runs A\* with the contested cell temporarily blocked to splice a detour leg if within remaining battery and range.
+- **Baseline (Greedy):** Sorts tasks by `tid` ascending (ignores priority) and assigns the nearest feasible `(drone, task)` pair iteratively.
+- **Optimized (Simulated Annealing):** Deterministic `mulberry32(42)` PRNG, `T_initial = 1.5`, `alpha = 0.99`, `T_min = 0.005`, fixed `maxIterations = 600` (no wall-clock cutoff). Seeded with the lower-cost candidate of priority-descending best-insertion vs. Greedy Baseline. Operators: `REORDER_2OPT`, `RELOCATE`, `SWAP_INTER` (symmetric idle-drone handling), `SWAP_INTRA`, and `INSERT_UNASSIGNED` (samples across all unassigned tasks). Compares final SA solution against the Greedy seed post-conflict-resolution.
+- **Manual:** Evaluates explicit `manualDroneId` overrides directly; untouched `Auto` tasks are tracked in `autoSkippedTaskIds` so they never trigger false hard violations.
 
 ---
 
-## 8. Default Preset Verification (`src/data/presets.ts`)
+## 9. Timeline Builder & Conflict Resolution
 
-Running both planners on the default preset produces:
+- **Timeline (`src/engine/timeline.ts`):** Exact floating-point step accumulator (`distBudget += drone.speed`) storing intermediate `subSteps`, deducting wind-adjusted movement energy and `0.25 * consumptionRate` hover drain. Pads drones at depot with `IDLE_DEPOT`, or away from depot with `STRANDED`.
+- **Conflict Resolver (`src/engine/conflictResolver.ts`):** Scans all drone pairs at ticks `1..maxTick` (skipping depot cells) for `CELL_OVERLAP`, `HEAD_ON_SWAP`, and `SEPARATION_VIOLATION` (`distance <= minSafetyDistance`) using proportional sub-step interpolation. Right-of-way: higher task priority → lower battery `%` → alphabetical drone name. Delay holds at the depot deduct **`0` energy**; after `MAX_CONSECUTIVE_WAITS = 5`, attempts a Space-Time A\* detour blocking the non-yielding drone's contested cell. Tracks actual old-leg cell counts and rebuilds `pathCells` after detours.
 
-| Metric | Baseline (Greedy) | Optimized (SA) |
-| --- | ---: | ---: |
-| Makespan (ticks) | 160 | 168 |
-| Tasks Completed | 7 / 7 (100%) | 7 / 7 (100%) |
-| Priority Captured | 100% | 100% |
-| Battery Consumed | 445.8 | **285.7** (-35.9%) |
-| Distance (cells) | 328 | **186** (-43.3%) |
-| Constraint Violations | 0 | 0 |
-| Conflicts (D/R/U) | 3 / 3 / 0 | **1 / 1 / 0** |
-| Objective Score | 1.966 | **1.540** (-21.7%) |
+---
+
+## 10. UI Layout & Zoom/Pan (`src/App.tsx`, `src/components/GridCanvas.tsx`)
+
+- **Zero-Collision 3-Row Flex Shell (`h-screen w-screen flex flex-col overflow-hidden`):**
+  - Header (`z-30 shrink-0`), Workspace (`flex-1 min-h-0 flex overflow-hidden` with push-aside `w-80` sidebars at `z-20` and canvas at `z-0`), Footer (`h-11 z-30 shrink-0`).
+- **Canvas Zoom & Pan:** `zoom` clamped to `[0.5, 3.0]` (step `0.25`), non-passive wheel zoom listener, drag panning when zoomed in, and CSS transform keeping `getBoundingClientRect()` coordinate math exact for hovering/painting/clicking at any zoom level.

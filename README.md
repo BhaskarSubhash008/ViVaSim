@@ -1,30 +1,35 @@
 # ViVaSim — Autonomous Drone Fleet Delivery Simulator
 
-A strictly client-side web application built with **React (Vite)**, **TypeScript**, **Tailwind CSS**, **HTML5 Canvas**, and **lucide-react**. It simulates autonomous multi-drone fleet task allocation, terrain- & altitude-aware A\* pathfinding, inter-drone conflict resolution, and side-by-side comparison between a Greedy Baseline planner, a deterministic Simulated Annealing optimizer, and optional Manual assignments.
+A strictly client-side web application built with **React (Vite)**, **TypeScript**, **Tailwind CSS**, **HTML5 Canvas**, and **lucide-react**. It simulates autonomous multi-drone fleet task allocation, terrain- & altitude-aware A\* pathfinding, real-world elevation import, safe post-path wind physics, inter-drone conflict resolution, and side-by-side comparison between a Greedy Baseline planner, a deterministic Simulated Annealing optimizer, and optional Manual assignments.
 
-> **No backend, no API, no database, no auth.** Everything runs deterministically in the browser on a 50×50 grid.
+> **No backend, no API server, no database, no auth.** Everything runs in the browser on a `50×50` grid.
 
 ---
 
-## Features
+## Key Features
 
-- **3-Column Dark-Mode Delivery Workspace** — Opens directly into the live simulation with no landing page or filler screens.
-- **Left Panel (Interactive Tables):**
-  - **Drones** — Add, edit, delete, or drain `-25%` battery per drone. Configure payload, battery/max battery, peak altitude, energy drain per cell, speed (`0.5`, `1`, `2`, `3` cells/tick), max range, installed sensors (`RGB`, `Thermal`, `LiDAR`), and marker color.
-  - **Tasks** — Add, edit, or delete delivery tasks with priority (`1–5`), destination `(x, y)` (editable inline or picked directly on the grid), payload weight, required sensor, service time, and manual drone assignment override (`Auto` or specific drone).
-  - **Regions** — Add, recolor, adjust altitude, or delete custom terrain regions. Click any region row to paint it onto the grid. Includes a locked `No-Fly Zone` row.
-- **Center Panel (50×50 HiDPI HTML5 Canvas):**
-  - Interactive brush toolbar: `Paint Region`, `Set Start Depot`, `Pick Task Dest`, and `Erase`.
-  - Hovered cell inspector showing `(x, y)`, region name, altitude in meters, and NFZ flag.
-  - Guardrails: blocks painting NFZ on the depot; moving depot clears NFZ on the new cell; allows painting NFZ on a task cell to test disruption handling (`TASK_IN_NFZ`).
-  - Playback bar with `Play`/`Pause`, `Reset`, speed (`1x / 2x / 4x`), tick scrubber, and route overlay toggle (`Optimized`, `Baseline`, `Both`, and `Manual` when active).
-  - Live telemetry strip showing each drone's status (`EN ROUTE`, `SERVICING`, `WAITING - CONFLICT`, `RETURNING`, `IDLE`, `FAILED`) and live battery bar.
-- **Right Panel (Controls, Comparison & Logs):**
-  - `Re-Plan Now` (from tick 0), `Pause & Re-Plan Live` (locks already-completed tasks and re-plans from paused drone positions/battery/range), and `Reset Preset`.
-  - Objective weights (`Time w1`, `Battery w2`, `Priority w3`, `Safety w4`) and `Min Safety Distance` (`0–3` cells).
-  - Side-by-side comparison table highlighting winning metrics in emerald green (`Makespan`, `Tasks Completed`, `Priority Captured`, `Battery Consumed`, `Distance`, `Violations`, `Conflicts D/R/U`, `Objective Score`, and `Runtime ms`).
-  - Violations & Over-Allocation Efficiency Warnings panel with exact `ViolationCode` reasons.
-  - Conflict Detection & Resolution Log showing tick, coordinates, conflict type, involved drones, action taken, and `RESOLVED` / `UNRESOLVED` status.
+- **Zero-Collision 3-Row Map-First Layout:**
+  - Dedicated **Top Header** with ViVaSim brand, live **Nominatim location search autocomplete** (`400ms` debounce, triggers after `>= 2` characters), coverage range (`1 km / 2 km / 5 km`), status chips (`Coverage`, `Conflicts`, `Runtime`), **`Re-Plan`** button, and sidebar toggles (`Fleet`, `Tasks`, `Regions`, `Analytics`).
+  - **Push-Aside Sidebars** (`Fleet / Tasks / Regions` on the left, `Analytics & Settings` on the right) that resize the map cleanly instead of overlapping it.
+  - Dedicated **Bottom Footer** with quick map tools (`Select`, `+ Task`, `NFZ`, `Erase`, `Set Depot`), playback controls (`Play/Pause`, `Reset`, tick scrubber, `1x / 2x / 4x`), and route overlay selector (`Optimized`, `Baseline`, `Both`, `Manual`).
+- **Interactive `50×50` HiDPI Canvas:**
+  - **Zoom In / Out / Reset** toolbar (`50%`–`300%`, step `25%`), mouse-wheel zoom, and drag panning when zoomed in.
+  - Cursor-following glass tooltip showing `(x, y)`, region name, `Elev: XXm AGL`, optional `Floor: XXm`, and failure codes on blocked tasks.
+  - **Click-to-Focus:** Clicking a drone or task highlights only its route, dims other routes to `25%`, and shows a compact floating inspector card.
+  - Bottom-left spatial overlay with compass (`N`), dynamic scale bar, loaded place/coordinates, and active wind badge.
+- **Real-World Terrain & Elevation Import:**
+  - Search any place name or raw `"lat, lng"` string via **OpenStreetMap Nominatim** autocomplete (free, zero key).
+  - Fetches a `10×10` elevation sample matrix in a single **Open-Meteo** request (with optional `VITE_GOOGLE_MAPS_API_KEY` Google Maps JS `ElevationService` fallback), normalizes heights relative to `0 m` AGL, and bilinearly interpolates into `50×50` cells + 5 auto-generated elevation `Region` bands.
+- **Optimization Presets & Safe Environment Controls:**
+  - **Optimization Mode** segmented presets: **`Balanced`**, **`Fastest`**, and **`Max Safety`** (plus a **`Custom`** indicator when raw sliders are changed inside the collapsed-by-default **`Advanced Tuning`** accordion).
+  - **Physical Safety & Environment:** `Min Drone Altitude (m AGL)`, `Min Cell Gap (≤ cells)`, and safe post-path **`Wind Speed (0–20 m/s)` & `Direction (0–355°)`**.
+- **Interactive Tables (`Fleet`, `Tasks`, `Regions`):**
+  - **Drones:** Add, edit, delete, or drain `-25%` battery. Configure payload, battery, peak altitude, drain/cell, speed (`0.5/1/2/3`), range, sensors (`RGB`, `Thermal`, `LiDAR`), and color.
+  - **Tasks:** Add, edit, delete, inline **`Svc(t)`** editing, priority (`1–5`), coordinates (`0..49` or crosshair map pick), weight, required sensor, manual drone override (`Auto` or drone), and live status badges.
+  - **Regions:** Add, recolor, adjust altitude, delete custom regions, or select any region (including locked `No-Fly Zone`) as the canvas paint brush.
+- **Diagnostics & Conflict Logs:**
+  - **Hard Violations** (rose/red) and **Efficiency Tips** (sky/cyan) are separated with plain-English titles, exact code tags, collapsible per-drone breakdowns, and explicit energy/time trade-offs.
+  - Full **Conflict Resolution Log** covering `CELL_OVERLAP`, `HEAD_ON_SWAP`, and `SEPARATION_VIOLATION` with `RESOLVED` / `UNRESOLVED` badges.
 
 ---
 
@@ -32,20 +37,22 @@ A strictly client-side web application built with **React (Vite)**, **TypeScript
 
 | File | Responsibility |
 | --- | --- |
-| `src/types.ts` | Exact TypeScript schemas for grid, regions, drones, tasks, violations, timelines, conflicts, metrics, and plans. |
-| `src/data/presets.ts` | Default 50×50 terrain preset (`Low Valley`, `Hill Zone`, `High Ridge`, two locked `No-Fly Zone` blocks), 3 drones (`Scout-X1`, `Hauler-M2`, `Heavy-H3`), and 7 verified tasks (`T1`–`T7`). |
-| `src/engine/constants.ts` | Grid dimensions, climb/hover energy constants, SA hyperparameters, PRNG seed, and conflict limits. |
-| `src/engine/prng.ts` | Deterministic `mulberry32` PRNG so repeated runs on identical inputs produce identical Optimized results. |
-| `src/engine/pathfinding.ts` | 4-directional terrain- & altitude-aware A\* with binary min-heap priority queue, Manhattan heuristic, tie-breaking, and `gridVersion|peakAltitude` path cache. Supports temporary single-cell blocking for conflict detours. |
-| `src/engine/feasibility.ts` | Enforces all 9 hard feasibility rules in exact order (`TASK_IN_NFZ`, `ALTITUDE_EXCEEDED`, `PAYLOAD_EXCEEDED`, `SENSOR_MISMATCH`, `UNREACHABLE`, `RETURN_PATH_BLOCKED`, `INSUFFICIENT_BATTERY`, `RANGE_EXCEEDED`, plus `BATTERY_CONFLICT_UNRESOLVED` and `FLEET_CAPACITY_EXCEEDED` reported by the planner/conflict resolver) and delta-based `checkOverAllocation` efficiency tips. |
-| `src/engine/timeline.ts` | Converts ordered task sequences into tick-by-tick `TimelineFrame[]` with exact step-accumulator speed handling and intermediate `subSteps` tracking. |
-| `src/engine/conflictResolver.ts` | Detects `CELL_OVERLAP`, `SEPARATION_VIOLATION`, and `HEAD_ON_SWAP`. Resolves via priority/battery/name right-of-way using Delay Hold (`WAIT_CONFLICT`) and Space-Time Detour fallback after 5 consecutive waits. |
-| `src/engine/scoring.ts` | Normalized multi-objective cost function using the Baseline pre-resolution makespan as `refMakespan`. |
-| `src/engine/deliveryPlanner.ts` | Implements `runGreedyBaseline`, `runSimulatedAnnealing` (`REORDER_2OPT`, `RELOCATE`, `SWAP_INTER`, `SWAP_INTRA`, `INSERT_UNASSIGNED`), and `runManualPlan`. |
-| `src/components/TablesPanel.tsx` | Collapsible Drones, Tasks, and Regions tables with validated inline add/edit forms. |
-| `src/components/GridCanvas.tsx` | HiDPI 50×50 HTML5 Canvas, toolbar, playback bar, and live telemetry strip. |
-| `src/components/ResultsPanel.tsx` | Action buttons, objective/safety sliders, comparison table, violations/warnings panel, and conflict log. |
-| `src/App.tsx` | Root state management, `gridVersion` invalidation, live snapshot re-planning, and simulation playback loop. |
+| `src/types.ts` | Exact TypeScript schemas including `WindSettings`, `ViolationCode`, `PlanResult`, and `TimelineFrame`. |
+| `src/data/presets.ts` | Default `50×50` terrain preset (`Low Valley`, `Hill Zone`, `High Ridge`, two locked `No-Fly Zone` blocks), 3 drones, and 7 verified tasks (`T1`–`T7`). |
+| `src/engine/constants.ts` | Grid dimensions, climb/hover energy constants, SA hyperparameters, `OPTIMIZATION_PRESETS`, and conflict limits. |
+| `src/engine/prng.ts` | Deterministic `mulberry32(42)` PRNG for reproducible Simulated Annealing runs. |
+| `src/engine/pathfinding.ts` | 4-directional terrain- & altitude-aware A\* with binary min-heap, `startCell`/`goalCell` validation, and `gridVersion\|peakAltitude` cache. |
+| `src/engine/elevation.ts` | Nominatim autocomplete (`searchLocations`) & geocoding (`geocodeLocation`), bilinear interpolation (`bilinearSample`), and Open-Meteo/Google terrain builder (`fetchTerrainGrid`). |
+| `src/engine/wind.ts` | Bounded, NaN-proof post-path wind energy multiplier (`[0.75, 1.80]`) and cardinal direction label helper. |
+| `src/engine/feasibility.ts` | Enforces all hard feasibility rules (`TASK_IN_NFZ`, `ALTITUDE_EXCEEDED`, `PAYLOAD_EXCEEDED`, `SENSOR_MISMATCH`, `UNREACHABLE`, `RETURN_PATH_BLOCKED`, `INSUFFICIENT_BATTERY`, `RANGE_EXCEEDED`, plus `BATTERY_CONFLICT_UNRESOLVED` / `FLEET_CAPACITY_EXCEEDED` and `minDroneAltitude` floor) and delta-based `checkOverAllocation` tips. |
+| `src/engine/timeline.ts` | Exact step-accumulator tick-by-tick `TimelineFrame[]` builder with `subSteps`, wind energy adjustment, and `IDLE_DEPOT`/`STRANDED` padding. |
+| `src/engine/conflictResolver.ts` | Detects `CELL_OVERLAP`, `SEPARATION_VIOLATION`, and `HEAD_ON_SWAP` (including sub-step checks). Resolves via right-of-way Delay Hold (`0` drain at depot) and Space-Time Detour fallback. |
+| `src/engine/scoring.ts` | Normalized multi-objective cost function with `idleDroneRatio` and `batteryImbalance` fleet-balancing terms. |
+| `src/engine/deliveryPlanner.ts` | `runGreedyBaseline`, `runSimulatedAnnealing`, and `runManualPlan` (separates untouched `Auto` tasks from hard violations). |
+| `src/components/TablesPanel.tsx` | Tabbed left sidebar (`Fleet`, `Tasks`, `Regions`) with inline `Svc(t)` editing and validation. |
+| `src/components/GridCanvas.tsx` | HiDPI `50×50` canvas, zoom/pan toolbar, cursor-following tooltip, and click-to-focus inspector. |
+| `src/components/ResultsPanel.tsx` | Right sidebar with Optimization Mode presets, physical safety/wind sliders, hidden `Advanced Tuning`, comparison table, diagnostics, and conflict log. |
+| `src/App.tsx` | Zero-collision 3-row flex shell, Nominatim autocomplete, live snapshot re-planning, and playback loop. |
 
 ---
 
@@ -53,7 +60,9 @@ A strictly client-side web application built with **React (Vite)**, **TypeScript
 
 - **Climbing edge cost (`u -> v`):**
   `stepCost = 1 + 0.5 * (max(0, v.altitude - u.altitude) / 100)`
-- **Hover / wait energy per tick:**
+- **Wind energy multiplier (post-path only, clamped to `[0.75, 1.80]`):**
+  Headwind up to `+80%` energy at `20 m/s`; tailwind down to `-25%` energy.
+- **Hover / wait energy per tick (in air; `0` at depot):**
   `hoverEnergy = 0.25 * drone.consumptionRate`
 - **Objective score (lower is better):**
   `wTime * (makespan / refMakespan) + wBattery * (totalBatteryUsed / totalMaxBattery) + wPriority * (missedPriority / totalPriority) * 5 + wSafety * (estimatedConflicts / totalTasks) + 0.6 * idleDroneRatio + 0.4 * batteryImbalance + 1000 * hardViolationCount`
@@ -67,7 +76,7 @@ npm install
 npm run dev
 ```
 
-For a production build and type check:
+Production build and type check:
 
 ```bash
 npm run build
@@ -76,8 +85,6 @@ npm run preview
 
 ---
 
-## Scope & Constraints
+## Optional Environment Variable
 
-- Strictly client-side (no backend, API, database, auth, or routing libraries).
-- Dependencies limited to `react`, `react-dom`, `lucide-react`, `tailwindcss`, `typescript`, and `vite`.
-- Every metric, route, violation, and conflict is computed dynamically by the engine at runtime.
+- `VITE_GOOGLE_MAPS_API_KEY` — Optional key if using the Google Maps JS SDK `ElevationService` provider in `fetchTerrainGrid`. Without it, ViVaSim automatically uses free Open-Meteo elevation data.
