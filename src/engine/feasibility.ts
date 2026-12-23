@@ -29,7 +29,8 @@ export function checkTaskFeasibility(
   usedEnergy: number,
   usedDistance: number,
   batteryLimit: number = drone.battery,
-  rangeLimit: number = drone.maxRange
+  rangeLimit: number = drone.maxRange,
+  minDroneAltitude: number = 0
 ): FeasibilityResult {
   const destCell = grid[task.destY]?.[task.destX];
 
@@ -42,7 +43,14 @@ export function checkTaskFeasibility(
     };
   }
 
-  // 2. ALTITUDE_EXCEEDED
+  // 2. ALTITUDE_EXCEEDED (also enforces minimum drone flight floor when configured)
+  if (minDroneAltitude > 0 && drone.peakAltitude < minDroneAltitude) {
+    return {
+      feasible: false,
+      code: 'ALTITUDE_EXCEEDED',
+      message: `${drone.name} peak altitude (${drone.peakAltitude}m) is below the minimum flight floor (${minDroneAltitude}m AGL).`,
+    };
+  }
   if (destCell.altitude > drone.peakAltitude) {
     return {
       feasible: false,
@@ -151,7 +159,8 @@ export function evaluateDroneRoute(
   startPos: Coord,
   depot: Coord,
   batteryLimit: number = drone.battery,
-  rangeLimit: number = drone.maxRange
+  rangeLimit: number = drone.maxRange,
+  minDroneAltitude: number = 0
 ): {
   feasible: boolean;
   totalEnergy: number;
@@ -175,7 +184,8 @@ export function evaluateDroneRoute(
       usedEnergy,
       usedDistance,
       batteryLimit,
-      rangeLimit
+      rangeLimit,
+      minDroneAltitude
     );
     if (!check.feasible) {
       violations.push({

@@ -25,9 +25,11 @@ interface ResultsPanelProps {
   pendingLiveEdit: boolean;
   weights: ObjectiveWeights;
   minSafetyDistance: number;
+  minDroneAltitude: number;
   canLiveReplan: boolean;
   onWeightsChange: (weights: ObjectiveWeights) => void;
   onMinSafetyDistanceChange: (val: number) => void;
+  onMinDroneAltitudeChange: (val: number) => void;
   onReplanStart: () => void;
   onReplanLive: () => void;
   onResetPreset: () => void;
@@ -66,9 +68,11 @@ export function ResultsPanel({
   pendingLiveEdit,
   weights,
   minSafetyDistance,
+  minDroneAltitude,
   canLiveReplan,
   onWeightsChange,
   onMinSafetyDistanceChange,
+  onMinDroneAltitudeChange,
   onReplanStart,
   onReplanLive,
   onResetPreset,
@@ -354,6 +358,25 @@ export function ResultsPanel({
                   value={minSafetyDistance}
                   onChange={(e) => onMinSafetyDistanceChange(Number(e.target.value))}
                   className="h-1.5 w-full cursor-pointer accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-0.5 pt-1">
+                <div
+                  className="flex justify-between text-[10px] text-slate-400"
+                  title="Minimum flight floor (meters AGL). Drones whose peak altitude is below this floor cannot fly."
+                >
+                  <span>Min Drone Altitude (m AGL)</span>
+                  <span className="font-mono text-sky-300">{minDroneAltitude}m</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={150}
+                  step={10}
+                  value={minDroneAltitude}
+                  onChange={(e) => onMinDroneAltitudeChange(Number(e.target.value))}
+                  className="h-1.5 w-full cursor-pointer accent-sky-400"
                 />
               </div>
             </section>

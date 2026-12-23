@@ -35,6 +35,7 @@ export interface PlannerContext {
   depot: Coord;
   weights: ObjectiveWeights;
   minSafetyDistance: number;
+  minDroneAltitude?: number;
   snapshots?: LiveDroneSnapshot[]; // if provided, live re-plan mode
 }
 
@@ -111,7 +112,8 @@ function computePrimaryViolation(
       0,
       0,
       c.batteryLimit,
-      c.rangeLimit
+      c.rangeLimit,
+      ctx.minDroneAltitude ?? 0
     );
     if (!res.feasible) {
       const code = res.code!;
@@ -484,7 +486,8 @@ function buildGreedyAssignment(ctx: PlannerContext, constraints: Map<string, Dro
           st.usedEnergy,
           st.usedDistance,
           c.batteryLimit,
-          c.rangeLimit
+          c.rangeLimit,
+          ctx.minDroneAltitude ?? 0
         );
         if (!check.feasible) continue;
 
@@ -559,7 +562,8 @@ function evaluateAssignmentFast(
       c.startPos,
       ctx.depot,
       c.batteryLimit,
-      c.rangeLimit
+      c.rangeLimit,
+      ctx.minDroneAltitude ?? 0
     );
 
     if (!evalRes.feasible) {
@@ -910,7 +914,8 @@ export function runManualPlan(ctx: PlannerContext, refMakespan: number): PlanRes
       st.usedEnergy,
       st.usedDistance,
       c.batteryLimit,
-      c.rangeLimit
+      c.rangeLimit,
+      ctx.minDroneAltitude ?? 0
     );
 
     if (check.feasible) {

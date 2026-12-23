@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Radio } from 'lucide-react';
+import { Loader2, Map as MapIcon, Radio } from 'lucide-react';
 import {
   Coord,
   Drone,
@@ -17,6 +17,12 @@ import {
   NFZ_REGION_ID,
 } from './engine/constants';
 import { PathCache } from './engine/pathfinding';
+import {
+  fetchTerrainGrid,
+  geocodeLocation,
+  LocationSuggestion,
+  searchLocations,
+} from './engine/elevation';
 import {
   runGreedyBaseline,
   runManualPlan,
@@ -50,6 +56,17 @@ export default function App() {
 
   const [weights, setWeights] = useState<ObjectiveWeights>({ ...DEFAULT_WEIGHTS });
   const [minSafetyDistance, setMinSafetyDistance] = useState(DEFAULT_MIN_SAFETY_DISTANCE);
+  const [minDroneAltitude, setMinDroneAltitude] = useState<number>(0); // meters AGL
+
+  // Real-world Terrain Loader + Photon autocomplete state
+  const [terrainQuery, setTerrainQuery] = useState('');
+  const [terrainRangeKm, setTerrainRangeKm] = useState<1 | 2 | 5>(2);
+  const [isLoadingTerrain, setIsLoadingTerrain] = useState(false);
+  const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
+  const terrainBoxRef = useRef<HTMLDivElement | null>(null);
+  const suppressSearchRef = useRef(false);
 
   const [selectedRegionId, setSelectedRegionId] = useState<string>(NFZ_REGION_ID);
   const [brushMode, setBrushMode] = useState<BrushMode>('PAINT_REGION');
@@ -96,6 +113,7 @@ export default function App() {
       nextDepot: Coord,
       nextWeights: ObjectiveWeights,
       nextSafetyDist: number,
+      nextMinAlt: number = minDroneAltitude,
       snapshots?: LiveDroneSnapshot[],
       lockedCompletedIds?: Set<string>
     ) => {
@@ -112,6 +130,7 @@ export default function App() {
         depot: nextDepot,
         weights: nextWeights,
         minSafetyDistance: nextSafetyDist,
+        minDroneAltitude: nextMinAlt,
         snapshots,
       };
 
@@ -131,12 +150,12 @@ export default function App() {
       setCurrentTick(0);
       setIsPlaying(false);
     },
-    [overlayMode]
+    [overlayMode, minDroneAltitude]
   );
 
   // Auto-run both planners on mount
   useEffect(() => {
-    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -152,11 +171,20 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
-      runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+      runPlanners(
+        grid,
+        gridVersion,
+        drones,
+        tasks,
+        depot,
+        weights,
+        minSafetyDistance,
+        minDroneAltitude
+      );
     }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance]);
+  }, [grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude]);
 
   const activePlan = useMemo(() => {
     if (overlayMode === 'Baseline') return baselinePlan;
@@ -338,7 +366,7 @@ export default function App() {
     setLockedCompletedIds(new Set());
     setCumulativeTraveled(new Map());
     setPendingLiveEdit(false);
-    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance);
+    runPlanners(grid, gridVersion, drones, tasks, depot, weights, minSafetyDistance, minDroneAltitude);
     showToast('Re-planned from start (tick 0)');
   };
 
@@ -397,6 +425,7 @@ export default function App() {
       depot,
       weights,
       minSafetyDistance,
+      minDroneAltitude,
       snapshots,
       completedIds
     );
@@ -419,6 +448,7 @@ export default function App() {
     setTasks(nextTasks);
     setWeights({ ...DEFAULT_WEIGHTS });
     setMinSafetyDistance(DEFAULT_MIN_SAFETY_DISTANCE);
+    setMinDroneAltitude(0);
     setSelectedRegionId(NFZ_REGION_ID);
     setBrushMode('PAINT_REGION');
     setPickingTaskId(null);
@@ -434,9 +464,101 @@ export default function App() {
       nextTasks,
       nextDepot,
       DEFAULT_WEIGHTS,
-      DEFAULT_MIN_SAFETY_DISTANCE
+      DEFAULT_MIN_SAFETY_DISTANCE,
+      0
     );
     showToast('Reset to default preset');
+  };
+
+  // Debounced Photon autocomplete search
+  useEffect(() => {
+    if (suppressSearchRef.current) {
+      suppressSearchRef.current = false;
+      return;
+    }
+    const q = terrainQuery.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      setHighlightedIdx(-1);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const results = await searchLocations(q, controller.signal);
+      if (!controller.signal.aborted) {
+        setSuggestions(results);
+        setShowSuggestions(results.length > 0);
+        setHighlightedIdx(-1);
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [terrainQuery]);
+
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (terrainBoxRef.current && !terrainBoxRef.current.contains(e.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  const loadTerrainForCoords = async (lat: number, lng: number, displayName: string) => {
+    setIsLoadingTerrain(true);
+    try {
+      const terrain = await fetchTerrainGrid(lat, lng, terrainRangeKm);
+      setRegions(terrain.regions);
+      setGrid(terrain.grid);
+      setSelectedRegionId(NFZ_REGION_ID);
+      setGridVersion((v) => v + 1);
+      setLockedCompletedIds(new Set());
+      setCumulativeTraveled(new Map());
+      setPendingLiveEdit(false);
+      setCurrentTick(0);
+      setIsPlaying(false);
+      const span = terrain.maxElev - terrain.minElev;
+      const shortName = displayName.split(',')[0];
+      showToast(
+        `Loaded terrain: ${shortName} (${terrainRangeKm}km, ${span}m relief via ${terrain.providerUsed})`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
+    } finally {
+      setIsLoadingTerrain(false);
+    }
+  };
+
+  const handleSelectSuggestion = (s: LocationSuggestion) => {
+    suppressSearchRef.current = true;
+    setTerrainQuery(s.label);
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setHighlightedIdx(-1);
+    void loadTerrainForCoords(s.lat, s.lng, s.label);
+  };
+
+  const handleLoadTerrain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (showSuggestions && highlightedIdx >= 0 && suggestions[highlightedIdx]) {
+      handleSelectSuggestion(suggestions[highlightedIdx]);
+      return;
+    }
+    if (!terrainQuery.trim() || isLoadingTerrain) return;
+    setShowSuggestions(false);
+    setIsLoadingTerrain(true);
+    try {
+      const geo = await geocodeLocation(terrainQuery);
+      await loadTerrainForCoords(geo.lat, geo.lng, geo.displayName);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to load real-world terrain.');
+      setIsLoadingTerrain(false);
+    }
   };
 
   const handleDeleteRegion = (regionId: string) => {
@@ -479,24 +601,107 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       {/* Compact Header */}
-      <header className="flex h-10 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-3">
-        <div className="flex items-center gap-2">
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3">
+        <div className="flex shrink-0 items-center gap-2">
           <Radio className="h-4 w-4 text-sky-400" />
           <h1 className="text-sm font-bold tracking-tight text-white">ViVaSim</h1>
-          <span className="hidden text-xs text-slate-400 sm:inline">
+          <span className="hidden text-xs text-slate-400 lg:inline">
             Autonomous Drone Fleet Delivery Simulator
           </span>
         </div>
-        <div className="flex items-center gap-3 font-mono text-[10px] text-slate-400">
+
+        {/* Real-World Terrain Loader with Photon Autocomplete */}
+        <form onSubmit={handleLoadTerrain} className="flex min-w-0 items-center gap-1.5">
+          <MapIcon className="hidden h-3.5 w-3.5 shrink-0 text-emerald-400 sm:block" />
+          <div ref={terrainBoxRef} className="relative">
+            <input
+              type="text"
+              value={terrainQuery}
+              onFocus={() => {
+                if (suggestions.length > 0) setShowSuggestions(true);
+              }}
+              onChange={(e) => setTerrainQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (!showSuggestions || suggestions.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlightedIdx((i) => (i + 1) % suggestions.length);
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlightedIdx((i) => (i <= 0 ? suggestions.length - 1 : i - 1));
+                } else if (e.key === 'Escape') {
+                  setShowSuggestions(false);
+                }
+              }}
+              placeholder="Location or lat, lng (e.g. Araku Valley)"
+              autoComplete="off"
+              className="w-44 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none sm:w-56"
+            />
+            {showSuggestions && suggestions.length > 0 && (
+              <ul
+                role="listbox"
+                className="absolute left-0 top-full z-50 mt-1 w-72 overflow-hidden rounded-md border border-slate-700 bg-slate-900 shadow-xl"
+              >
+                {suggestions.map((s, idx) => (
+                  <li key={`${s.label}-${s.lat}-${s.lng}-${idx}`}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSuggestion(s)}
+                      onMouseEnter={() => setHighlightedIdx(idx)}
+                      className={`flex w-full items-start justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] transition ${
+                        idx === highlightedIdx
+                          ? 'bg-sky-600/30 text-white'
+                          : 'text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium">{s.label}</div>
+                        <div className="truncate text-[9.5px] text-slate-400">{s.sublabel}</div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[9px] text-slate-500">
+                        {s.lat.toFixed(2)},{s.lng.toFixed(2)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <select
+            value={terrainRangeKm}
+            onChange={(e) => setTerrainRangeKm(Number(e.target.value) as 1 | 2 | 5)}
+            aria-label="Terrain coverage range"
+            className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-200"
+          >
+            <option value={1}>1 km</option>
+            <option value={2}>2 km</option>
+            <option value={5}>5 km</option>
+          </select>
+          <button
+            type="submit"
+            disabled={isLoadingTerrain || !terrainQuery.trim()}
+            className="flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+          >
+            {isLoadingTerrain && <Loader2 className="h-3 w-3 animate-spin" />}
+            Load Terrain
+          </button>
+        </form>
+
+        <div className="hidden shrink-0 items-center gap-3 font-mono text-[10px] text-slate-400 md:flex">
           <span>
             Depot: <strong className="text-sky-400">({depot.x},{depot.y})</strong>
           </span>
+          {minDroneAltitude > 0 && (
+            <span>
+              Floor: <strong className="text-sky-300">{minDroneAltitude}m</strong>
+            </span>
+          )}
           <span>
             Grid: <strong className="text-slate-200">50×50</strong> (v{gridVersion})
           </span>
           {hasManualAssignments && (
             <span className="rounded bg-amber-900/60 px-1.5 py-0.5 text-amber-300">
-              Manual Override Active
+              Manual Override
             </span>
           )}
         </div>
@@ -612,9 +817,11 @@ export default function App() {
             pendingLiveEdit={pendingLiveEdit}
             weights={weights}
             minSafetyDistance={minSafetyDistance}
+            minDroneAltitude={minDroneAltitude}
             canLiveReplan={canLiveReplan}
             onWeightsChange={setWeights}
             onMinSafetyDistanceChange={setMinSafetyDistance}
+            onMinDroneAltitudeChange={setMinDroneAltitude}
             onReplanStart={handleReplanStart}
             onReplanLive={handleReplanLive}
             onResetPreset={handleResetPreset}
